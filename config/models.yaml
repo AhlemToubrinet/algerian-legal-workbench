@@ -1,0 +1,9 @@
+# AI gateway: change `active` to switch provider and model.
+active: hosted
+
+profiles:
+  hosted:
+    model: "gemini/gemini-2.5-flash"   # TODO: confirm
+  local:
+    model: "ollama/qwen2.5:7b"          # TODO: confirm
+    api_base: "http://localhost:11434"

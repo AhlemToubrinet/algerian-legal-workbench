@@ -1,0 +1,26 @@
+# Data (PDFs, parsed text, indexes) is rebuilt by scripts, never pushed
+data/
+*.pdf
+!docs/**/*.pdf
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node
+node_modules/
+web/dist/
+
+# Outputs
+answers.json
+*.log
+.DS_Store
+Thumbs.db
