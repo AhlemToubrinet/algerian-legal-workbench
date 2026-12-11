@@ -19,6 +19,7 @@ import asyncio
 import html
 import inspect
 import math
+import os
 import re
 import sqlite3
 import time
@@ -116,6 +117,16 @@ def sigmoid(x: float) -> float:
     return 1 / (1 + math.exp(-max(min(x, 50), -50)))
 
 
+def _fast_fp16(torch) -> bool:
+    """Half precision only where the GPU runs it fast. On GTX 16xx (no tensor cores) and older
+    cards fp16 is ~5x slower than fp32 for the reranker. JO_RERANK_FP16=1 / 0 forces it."""
+    forced = os.environ.get("JO_RERANK_FP16", "").strip().lower()
+    if forced:
+        return forced in ("1", "true", "yes")
+    major, _ = torch.cuda.get_device_capability()
+    return major >= 7 and "GTX 16" not in torch.cuda.get_device_name()
+
+
 # ---------------------------------------------------------------- the searcher
 @dataclass
 class Hit:
@@ -145,7 +156,7 @@ class Searcher:
         self.cols = {lang: self.client.get_collection(name) for lang, name in COLLECTION.items()}
         self._check_embedding_dimension()
         self.reranker = CrossEncoder(rerank_model, device=self.device, max_length=rerank_max_length)
-        if self.device == "cuda":
+        if self.device == "cuda" and _fast_fp16(torch):
             self.reranker.model.half()
         # raw scores: the activation argument changed name across sentence-transformers versions
         params = inspect.signature(self.reranker.predict).parameters
