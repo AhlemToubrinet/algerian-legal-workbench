@@ -24,7 +24,15 @@ python run.py tasks.json answers.json
 
 ## Setup
 
-_TODO: prerequisites, install steps, rebuilding the collection._
+- Running the workbench (data, models, keys, the challenge command): [RUN.md](RUN.md).
+- Developing Ask / Draft / Check (Python version, venv, `.env`, offline tests, who edits what):
+  [AGENTIC_SETUP.md](AGENTIC_SETUP.md).
+- What each file of the agentic layer does: [AGENTIC_ARCHITECTURE.md](AGENTIC_ARCHITECTURE.md).
+
+```powershell
+$env:MODEL = "mock"
+python -m pytest tests -q        # offline: no GPU, key, index or network
+```
 
 ## AI gateway
 
@@ -33,7 +41,9 @@ Model provider and model are selected by one environment variable, `MODEL`. Embe
 | Variable | Default | Meaning |
 |---|---|---|
 | `MODEL` | `config/models.yaml` `active` profile | a profile name (`hosted`, `local`, `gemini`) or `mock` (no network, for tests) |
-| `MODEL_FAST` | unset (= `MODEL`) | optional cheaper model for the planning step; the gateway works without it |
+| `MODEL_FAST` | unset (= `MODEL`) | optional cheaper model for the fast steps (guard, plan, verify, extract, outline…; `STEP_TIER` in `gateway/config.py`) |
+| `AGENT_TIME_BUDGET` | `55` | seconds for one interactive Ask / Check / Draft request, all steps included |
+| `AGENT_TASK_BUDGET` | `150` | seconds for one task of `tasks.json` in the batch run |
 | `EMBEDDING_MODEL` | `BAAI/bge-m3` | must be the model the Chroma index was built with; remote embedding providers are refused |
 | `LLM_CACHE` | `.llm_cache/` | content-addressed cache for LLM answers and embeddings |
 | `LLM_CONCURRENCY` | `8` | parallel provider calls |
@@ -72,8 +82,10 @@ The reranker (`BAAI/bge-reranker-v2-m3`) is a local model used by retrieval, out
 | Folder | Content | Owner |
 |---|---|---|
 | `collection/` | Scraper, PDF parsing, segmentation, FR/AR alignment, amendments | A |
-| `rag/`, `agentic/ask`, `agentic/verify` | Hybrid retrieval, Ask, citation checks | B |
-| `agentic/check`, `agentic/draft` | Agentic Check and Draft workflows | C |
+| `rag/` | Hybrid retrieval, legal context | B |
+| `agentic/` shared layer (`schemas`, `sources`, `state`, `runtime`, `budget`, `trace`, `shared/`, `tools/`, `graph`, `pipeline`, `verify/`) and `agentic/ask` | Shared agentic infrastructure, Ask | Ahlem |
+| `agentic/draft` | Draft workflow | Member 2 |
+| `agentic/check` | Check workflow | Member 3 |
 | `web/`, `config/`, `gateway/` | Interface, AI gateway | D |
 | `api/` | FastAPI serving the core to the UI | shared |
 | `eval/`, `tests/` | Dev set, scoring harness, tests | shared |

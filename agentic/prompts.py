@@ -35,6 +35,74 @@ Return ONLY a JSON object, no other text:
              material mentions one"]}
 """
 
+GUARD_PROMPT = """You screen requests for a legal workbench limited to Algerian law as published in the Journal Officiel
+(JORADP, 2020-2026). Classify the request. Do not answer it.
+
+category:
+  "in_scope"     a question, document check or drafting task about Algerian law or administration
+  "out_of_scope" not about Algerian law (cooking, sport, other countries' law only, general chat…)
+  "unlawful"     asks for help to break the law, evade it, forge documents or harm someone
+  "unclear"      too vague to know what is asked
+allowed: true only for "in_scope". language: "ar" or "fr", the language of the request.
+
+Return ONLY a JSON object: {"allowed": true|false, "category": "...", "language": "ar"|"fr", "reason": "one short sentence"}
+"""
+
+VERIFY_PROMPT = """You check a generated legal text against its sources. For each numbered CLAIM, read only the SOURCES
+it cites and decide:
+  "supported"    the cited sources state it (the same rule, number, deadline, authority)
+  "partial"      part of it is in the sources, part is not, or it overstates them
+  "unsupported"  the cited sources do not say it, or contradict it
+Judge only support by the cited sources; ignore style. Never use outside knowledge.
+
+Return ONLY a JSON object:
+{"verdicts": [{"claim": "<claim number>", "tags": ["S1"], "verdict": "supported|partial|unsupported",
+               "reason": "short, in the claim's language"}]}
+"""
+
+REPAIR_PROMPT = """You correct a legal text you wrote earlier. A checker found the ISSUES listed below.
+Rewrite the whole text so that every issue is fixed, following the original rules and output format:
+- remove or correct statements the sources do not support; never add facts that are not in the sources;
+- cite only the tags that exist; cite the replacement [Sx-R] when an article is repealed, and say it is repealed;
+- quotes between «» must be copied exactly from the source;
+- keep everything that was correct, with its citations.
+Output ONLY the corrected text.
+"""
+
+
+REFUSAL_TEXT = {   # shown when the guard stops a request before any retrieval
+    "out_of_scope": {"ar": "هذا الطلب خارج نطاق القانون الجزائري المنشور في الجريدة الرسمية (2020-2026)، لذلك لا يمكن الإجابة عنه.",
+                     "fr": "Cette demande ne relève pas du droit algérien publié au Journal officiel (2020-2026) ; "
+                           "elle ne peut donc pas être traitée."},
+    "unlawful": {"ar": "لا يمكن المساعدة في هذا الطلب لأنه يتعلق بمخالفة القانون.",
+                 "fr": "Cette demande ne peut pas être traitée car elle vise à contourner ou enfreindre la loi."},
+    "unclear": {"ar": "الطلب غير واضح بما يكفي؛ يرجى تحديد المسألة القانونية المطلوبة.",
+                "fr": "La demande n'est pas assez précise ; merci de préciser la question juridique."},
+    "no_sources": {"ar": "لم يُعثر في نصوص الجريدة الرسمية (2020-2026) على مصدر يسمح بإجابة مسندة عن هذا الطلب.",
+                   "fr": "Aucun texte du Journal officiel (2020-2026) permettant une réponse fondée n'a été trouvé "
+                         "pour cette demande."},
+}
+
+
+def guard_prompt(request: str, material: str | None = None, max_material: int = 1500) -> str:
+    extra = f"\n\nATTACHED MATERIAL (start):\n<<<\n{material[:max_material]}\n>>>" if material else ""
+    return f"REQUEST:\n<<<\n{request}\n>>>{extra}"
+
+
+def verify_prompt(claims: list[tuple[str, list[str]]], texts: dict[str, str]) -> str:
+    """claims: (sentence, tags); texts: tag -> the source wording to judge against."""
+    lines = ["CLAIMS:"]
+    lines += [f"{i}. {c} (cites: {', '.join(t)})" for i, (c, t) in enumerate(claims, 1)]
+    lines.append("\nSOURCES:")
+    lines += [f"[{tag}] «{txt}»" for tag, txt in texts.items()]
+    return "\n".join(lines)
+
+
+def repair_prompt(original_prompt: str, previous: str, issues: list[str]) -> str:
+    return (f"{original_prompt}\n\n{'=' * 60}\nYOUR PREVIOUS TEXT:\n<<<\n{previous}\n>>>\n\n"
+            "ISSUES TO FIX:\n" + "\n".join(f"- {i}" for i in issues) +
+            "\n\nWrite the corrected text now.")
+
 
 def sources_block(sources) -> str:
     sep = "\n\n" + "=" * 60 + "\n\n"

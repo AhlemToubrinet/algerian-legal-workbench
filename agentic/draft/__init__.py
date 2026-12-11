@@ -1,17 +1,14 @@
-"""Draft: brief + instruction -> draft. The flow is Pipeline.draft_brief (plan -> retrieve -> write)."""
+"""Draft: brief + instruction -> grounded draft (+ .docx). The workflow is agentic/draft/agent.py."""
 from __future__ import annotations
 
-import asyncio
-
 from ..state import TaskOutput
+from . import agent
 from .prompts import SYSTEM_DRAFT
 
-__all__ = ["SYSTEM_DRAFT", "run"]
+__all__ = ["SYSTEM_DRAFT", "agent", "run"]
 
 
 async def run(brief: str, instruction: str, trace: list | None = None, task_id: str = "") -> TaskOutput:
-    from .. import shared_pipeline
-    r = await asyncio.to_thread(shared_pipeline().draft_brief, brief, instruction)
-    if trace is not None:
-        trace.extend(r["steps"])
-    return TaskOutput(id=task_id, **r["entry"])
+    """Original entry point (kept): one brief -> TaskOutput, through the coordinator."""
+    from ..graph import run_task
+    return await run_task({"id": task_id, "brief": brief, "instruction": instruction}, trace=trace)

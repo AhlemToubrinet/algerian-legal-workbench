@@ -228,9 +228,11 @@ $env:MODEL = "mock"
 python -m pytest tests\ -q
 ```
 
-These tests replace the model and the embedding model with fakes. They check the gateway's retry, validation, caching and dimension rules.
+These tests replace the model, the embedding model and the retriever with fakes. They check the gateway's
+retry, validation, caching and dimension rules, and the agentic layer (Ask, Check, Draft workflows, shared
+components, tools). The list of test files is in [AGENTIC_SETUP.md](AGENTIC_SETUP.md).
 
-**Status:** verified, 11 tests pass (before the data was extracted).
+**Status:** verified; see AGENTIC_SETUP.md section 4 for the current count.
 
 `python run.py context` and `python run.py ask` with `MODEL=mock` still load the local embedding and
 reranking models, so they need the data (section 2) and the models downloaded once. Only the tests

@@ -21,7 +21,10 @@ web/dist/
 
 # Outputs
 answers.json
+*.json.part
 *.log
+*.tmp
+.ipynb_checkpoints/
 .DS_Store
 Thumbs.db
 
