@@ -7,7 +7,7 @@ The one setting that picks the provider and the model is MODEL:
     MODEL=mock          no network: canned answers, for tests
 
 If MODEL is not set, JO_LLM_PROFILE is used, then the `active` profile of models.yaml.
-Cheap steps (plan, grade, verify) use MODEL_FAST when it is set; otherwise MODEL.
+Fast steps (guard, plan, verify, extract… see STEP_TIER) use MODEL_FAST when it is set; otherwise MODEL.
 
 API keys are never read here: each profile names an environment variable (api_key_env),
 and the gateway reads that variable when it calls the provider.
@@ -80,12 +80,51 @@ def profile(choice: str | None = None) -> Profile:
     )
 
 
+# ---------------------------------------------------------------- model-selection policy (the only place)
+# Every acall names its step. A step is "fast" (MODEL_FAST, when set) or "strong" (MODEL).
+# Feature code never names a model: it names the step, and this table decides.
+# A dotted name uses its last part: "check.extract" -> "extract", "ask.answer" -> "answer".
+FAST = "fast"
+STRONG = "strong"
+STEP_TIER: dict[str, str] = {
+    # short classification / structuring: a small model is enough
+    "guard": FAST,        # is the request in scope / lawful
+    "classify": FAST,     # e.g. kind of document, language
+    "plan": FAST,         # search queries for a document or a brief
+    "grade": FAST,        # is a retrieved source relevant
+    "verify": FAST,       # is a claim supported by the quoted source (short, focused)
+    "extract": FAST,      # split a document into clauses / list requirements
+    "format": FAST,       # re-layout an existing text, no new legal content
+    "outline": FAST,      # structure of a document to draft
+    # legal reasoning and writing: the strong model
+    "answer": STRONG,     # Ask: the grounded answer
+    "analyze": STRONG,    # Check: evaluate a clause against the law
+    "draft": STRONG,      # Draft: write a section
+    "repair": STRONG,     # rewrite a text to fix the verifier's issues
+}
+DEFAULT_TIER = STRONG     # unknown steps get the strong model (safe default)
+
+
+def step_tier(step: str) -> str:
+    """'fast' or 'strong' for a step name (see STEP_TIER)."""
+    base = (step or "").rsplit(".", 1)[-1].strip().lower()
+    return STEP_TIER.get(base, DEFAULT_TIER)
+
+
 def profile_for_step(step: str) -> Profile:
-    """MODEL_FAST for the cheap steps (plan, grade, verify), MODEL for everything else."""
-    cheap = {"plan", "grade", "verify"}
-    if step in cheap and os.environ.get("MODEL_FAST"):
-        return profile(os.environ["MODEL_FAST"])
+    """The profile for a step: MODEL_FAST for fast steps when it is set, MODEL otherwise.
+    MODEL=mock wins over MODEL_FAST, so an offline run never reaches a provider."""
+    load_dotenv(ROOT / ".env")
+    main = os.environ.get("MODEL") or os.environ.get("JO_LLM_PROFILE") or None
+    fast = os.environ.get("MODEL_FAST")
+    if step_tier(step) == FAST and fast and main != MOCK:
+        return profile(fast)
     return profile()
+
+
+def describe_policy() -> dict[str, str]:
+    """step -> profile name actually used, with the current environment (for logs and docs)."""
+    return {step: profile_for_step(step).name for step in STEP_TIER}
 
 
 def embedding_model() -> str:
