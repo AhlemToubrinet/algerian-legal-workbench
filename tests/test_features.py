@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from agentic import graph
-from agentic.ask.prompts import SYSTEM_ASK
+from agentic.ask.prompts import ASK_PLAN_PROMPT, ASK_REPAIR_PROMPT, CORRECT_PROMPT, GRADE_PROMPT, SYSTEM_ASK
 from agentic.check.clauses import split_clauses
 from agentic.check.prompts import SYSTEM_CHECK_JSON
 from agentic.draft.prompts import OUTLINE_PROMPT, SYSTEM_DRAFT
@@ -52,12 +52,41 @@ def doc(tmp_path):
     return tmp_path / "tasks"
 
 
+# an IRAC answer on fictional source A (S1): its amended wording is «Le délai de dépôt est de quarante-cinq jours.»
+ASK_OK = json.dumps({
+    "issue": "Quel est le délai de dépôt ?",
+    "rules": [{"text": "Le délai de dépôt a été porté à quarante-cinq jours", "tags": ["S1"],
+               "quote": "Le délai de dépôt est de quarante-cinq jours"}],
+    "application": [],
+    "conclusion": {"text": "Le délai de dépôt est de quarante-cinq jours.", "tags": ["S1"]}}, ensure_ascii=False)
+
+
 def scripted(monkeypatch, answers=None):
-    """A fake provider answering by system prompt. Returns the list of steps it saw."""
-    answers = answers or {}
+    """A fake provider answering by system prompt. Returns the list of steps it saw.
+    A list in `answers` gives one reply per call, in order (e.g. "grade": [incorrect, correct])."""
+    answers = {k: (list(v) if isinstance(v, list) else v) for k, v in (answers or {}).items()}
     seen = []
 
+    def pick(step, default):
+        v = answers.get(step, default)
+        return (v.pop(0) if len(v) > 1 else v[0]) if isinstance(v, list) else v
+
     def reply(system, user):
+        if system == ASK_PLAN_PROMPT:
+            seen.append("plan")
+            return pick("ask_plan", '{"issues": ["le délai de dépôt"], "queries": [], "refs": []}')
+        if system == GRADE_PROMPT:
+            seen.append("grade")
+            return pick("grade", '{"verdict": "correct", "relevant": ["S1"]}')
+        if system == CORRECT_PROMPT:
+            seen.append("correct")
+            return pick("correct", '{"queries": ["requête reformulée"]}')
+        if system == ASK_REPAIR_PROMPT:
+            seen.append("repair")
+            return pick("repair", '{"fixes": []}')
+        if system == SYSTEM_ASK:
+            seen.append("answer")
+            return pick("answer", ASK_OK)
         if system == GUARD_PROMPT:
             seen.append("guard")
             if "couscous" in user:
@@ -75,8 +104,8 @@ def scripted(monkeypatch, answers=None):
         if system == SYSTEM_CHECK_JSON:
             seen.append("analyze")
             return answers.get("analyze", "{}")
-        if system in (SYSTEM_ASK, SYSTEM_DRAFT):
-            step = "repair" if "ISSUES TO FIX" in user else ("answer" if system == SYSTEM_ASK else "draft")
+        if system == SYSTEM_DRAFT:
+            step = "repair" if "ISSUES TO FIX" in user else "draft"
             seen.append(step)
             return answers.get(step, f"Texte {step} [S1].")
         raise AssertionError(f"unexpected prompt: {system[:60]}")
@@ -97,25 +126,107 @@ def run(c):
 
 
 # ---------------------------------------------------------------- Ask
+def ask_flow(result):
+    """The Ask steps that ran (skipped ones and events left out), in order."""
+    return [s["step"] for s in result["steps"] if s.get("status") not in ("skipped", "event")]
+
+
 def test_ask_full_flow(monkeypatch, rt):
-    seen = scripted(monkeypatch, {"answer": "## Réponse\nLe délai est de «quarante-cinq jours» [S1]."})
+    seen = scripted(monkeypatch)
     r = run(graph.run_workflow({"id": "q1", "question": "Quel est le délai de dépôt ?"}, rt=rt))
-    assert seen == ["guard", "answer", "verify"]
-    assert flow(r) == ["guard", "retrieve", "complete_sources", "answer", "verify", "repair", "finalize"]
-    assert r["steps"][5]["status"] == "skipped"                          # verification ok -> no repair
+    assert seen == ["guard", "plan", "grade", "answer", "verify"]          # 5 model calls, no correction, no repair
+    steps = ask_flow(r)
+    for a, b in [("guard", "retrieve"), ("retrieve", "grade"), ("grade", "answer"), ("answer", "verify"),
+                 ("verify", "validate"), ("validate", "finalize")]:
+        assert steps.index(a) < steps.index(b), (a, b, steps)
+    assert next(s for s in r["steps"] if s["step"] == "repair")["status"] == "skipped"   # every claim valid
     assert not r["refused"] and r["lang"] == "fr" and r["verification"]["issues"] == []
     assert r["entry"]["citations"] == [{"text": "Décret exécutif n° 90-001", "article": "Art. 5"}]
     assert r["entry"]["passages"] == ["fr-T1-a5"] and "[S1](https://" in r["entry"]["answer"]
+    for h in ("## Réponse", "## Question juridique", "## Règles applicables", "## État actuel des textes",
+              "## Avertissement"):
+        assert h in r["answer"], h
+    assert "modifié par Décret fictif n° 90-009" in r["answer"]            # the status comes from the database
+    assert r["artifacts"]["calls"]["used"] == 5 <= r["artifacts"]["calls"]["limit"] == 8
     assert set(r["entry"]) == ENTRY_KEYS
 
 
-def test_ask_repairs_a_bad_answer(monkeypatch, rt):
-    scripted(monkeypatch, {"answer": "La demande va au ministère [S2]. Voir [S9].",
-                           "repair": "La demande va à l'agence [S2-R], l'article [S2] étant abrogé."})
-    r = run(graph.run_workflow({"id": "q2", "question": "À qui adresser la demande ?"}, rt=rt))
-    assert "[S2-R]" in r["answer"] and "[S9]" not in r["answer"]
-    assert any(s["step"] == "repair_kept" for s in r["steps"])
+def test_ask_searches_the_plan_queries_and_named_references(monkeypatch, rt):
+    scripted(monkeypatch, {"ask_plan": '{"queries": ["délai de dépôt du dossier"], "refs": ["article 5 du décret 90-001"]}'})
+    run(graph.run_workflow({"id": "q2", "question": "Quel est le délai ?"}, rt=rt))
+    assert rt.context.queries == ["Quel est le délai ?", "délai de dépôt du dossier", "article 5 du décret 90-001"]
+
+
+def test_ask_repairs_claims_one_by_one(monkeypatch, rt):
+    answer = json.dumps({"issue": "À qui adresser la demande ?",
+                         "rules": [{"text": "Le texte fictif prévoit une copie", "tags": ["S9"]}],
+                         "conclusion": {"text": "La demande va au ministère.", "tags": ["S2"]}})
+    fixes = json.dumps({"fixes": [
+        {"claim": "1", "action": "rewrite", "text": "La demande est adressée à l'agence fictive ; l'article 7 est abrogé.",
+         "tags": ["S2-R"]},
+        {"claim": "2", "action": "drop"}]})
+    seen = scripted(monkeypatch, {"answer": answer, "repair": fixes})
+    r = run(graph.run_workflow({"id": "q3", "question": "À qui adresser la demande ?"}, rt=rt))
+    assert seen.count("repair") == 1 and not r["refused"]
+    assert "[S2-R]" in r["answer"] and "[S9]" not in r["answer"] and "ministère" not in r["answer"]
+    assert r["artifacts"]["claims"]["repair"] == {"1": "rewritten", "2": "dropped"}
     assert {"text": "Décret exécutif n° 95-007", "article": "Art. 2"} in r["entry"]["citations"]
+
+
+def test_ask_drops_an_unsupported_claim_the_repair_does_not_fix(monkeypatch, rt):
+    answer = json.dumps({"rules": [{"text": "Le délai de dépôt est de quarante-cinq jours", "tags": ["S1"]},
+                                   {"text": "Le dépôt se fait en ligne", "tags": ["S1"]}],
+                         "conclusion": {"text": "Le délai est de quarante-cinq jours.", "tags": ["S1"]}})
+    verify = json.dumps({"verdicts": [{"claim": "1", "verdict": "supported"}, {"claim": "2", "verdict": "supported"},
+                                      {"claim": "3", "verdict": "unsupported", "reason": "rien sur le dépôt en ligne"}]})
+    scripted(monkeypatch, {"answer": answer, "verify": verify})
+    r = run(graph.run_workflow({"id": "q4", "question": "Quel est le délai ?"}, rt=rt))
+    assert not r["refused"] and "en ligne" not in r["answer"] and "quarante-cinq" in r["answer"]
+    assert r["artifacts"]["claims"]["repair"] == {"3": "dropped (not repaired)"}
+
+
+def test_ask_refuses_when_every_claim_is_dropped(monkeypatch, rt):
+    answer = json.dumps({"conclusion": {"text": "Une règle inventée.", "tags": ["S9"]}})
+    scripted(monkeypatch, {"answer": answer, "repair": '{"fixes": [{"claim": "1", "action": "drop"}]}'})
+    r = run(graph.run_workflow({"id": "q5", "question": "Quel est le délai ?"}, rt=rt))
+    assert r["refused"] and "pas de source, pas de réponse" in r["answer"]
+    assert r["entry"]["citations"] == [] and r["entry"]["passages"] == []
+
+
+def test_ask_corrects_once_then_answers(monkeypatch, rt):
+    rt.context.results = {"requête reformulée": ("D",)}                    # the new query finds a new article
+    seen = scripted(monkeypatch, {"grade": ['{"verdict": "incorrect", "missing": ["le délai"]}',
+                                            '{"verdict": "correct", "relevant": ["S1"]}']})
+    r = run(graph.run_workflow({"id": "q6", "question": "Quel est le délai ?"}, rt=rt))
+    assert seen == ["guard", "plan", "grade", "correct", "grade", "answer", "verify"]
+    assert rt.context.queries[-1] == "requête reformulée" and not r["refused"]
+
+
+def test_ask_refuses_when_the_evidence_stays_incorrect(monkeypatch, rt):
+    """T09 + T18: no source answers -> one correction round only, then «pas de source, pas de réponse»."""
+    rt.context.results = {"requête reformulée": ("D",)}
+    seen = scripted(monkeypatch, {"grade": '{"verdict": "incorrect", "missing": ["tout"]}'})
+    r = run(graph.run_workflow({"id": "q7", "question": "Quel est le délai ?"}, rt=rt))
+    assert seen == ["guard", "plan", "grade", "correct", "grade"]          # never a second correction, no answer
+    assert r["refused"] and "Aucun texte du Journal officiel" in r["answer"]
+    assert r["entry"]["citations"] == [] and r["artifacts"]["calls"]["used"] <= 8
+
+
+def test_ask_does_not_grade_the_same_evidence_twice(monkeypatch, rt):
+    seen = scripted(monkeypatch, {"grade": '{"verdict": "incorrect"}'})   # the new query finds nothing new
+    r = run(graph.run_workflow({"id": "q7b", "question": "Quel est le délai ?"}, rt=rt))
+    assert seen == ["guard", "plan", "grade", "correct"] and r["refused"]
+    assert any(s["step"] == "grade_again" and s["status"] == "skipped" for s in r["steps"])
+
+
+def test_ask_call_budget_holds(monkeypatch, rt):
+    """T18: with a budget of 3 calls the answer still gets one; optional steps are skipped and recorded."""
+    monkeypatch.setenv("ASK_MAX_CALLS", "3")
+    seen = scripted(monkeypatch)
+    r = run(graph.run_workflow({"id": "q8", "question": "Quel est le délai ?"}, rt=rt))
+    assert len(seen) <= 3 and "answer" in seen and r["artifacts"]["calls"]["used"] <= 3
+    assert any(s["step"] == "plan" and s["status"] == "skipped" for s in r["steps"])
+    assert not r["refused"] and "[S1]" in r["answer"]
 
 
 def test_ask_out_of_scope_is_refused_before_retrieval(monkeypatch, rt):
@@ -282,7 +393,7 @@ def test_every_feature_runs_in_mock_mode(monkeypatch, rt, doc, tmp_path):
 
 
 def test_pipeline_keeps_the_result_keys_run_py_uses(monkeypatch, rt):
-    scripted(monkeypatch, {"answer": "Réponse [S1]."})
+    scripted(monkeypatch)
     p = Pipeline(rt.cfg, runtime=rt)
     r = p.ask("délai ?", save=False)
     for k in ("final_markdown", "reasoning", "entry", "steps", "timing", "refused", "citations", "check", "prompt"):
@@ -310,7 +421,7 @@ def test_pipeline_solve_reports_a_bad_task(rt):
 def test_original_feature_entry_points_still_work(monkeypatch, rt, doc):
     from agentic import ask, check, draft
     from agentic.runtime import set_runtime
-    scripted(monkeypatch, {"answer": "R [S1].", "analyze": FINDINGS, "draft": "D [S1]."})
+    scripted(monkeypatch, {"analyze": FINDINGS, "draft": "D [S1]."})
     old = set_runtime(rt)
     try:
         steps = []
