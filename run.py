@@ -6,6 +6,7 @@ Run it from the repository root. Other commands:
 
     python run.py tasks.json answers.json            the challenge run (questions, documents, briefs)
     python run.py ask "ما هي مهام الوكالة الجزائرية لترقية الاستثمار؟"
+    python run.py ask                                several questions in a row, the models load once
     python run.py context "missions de l'agence …"   retrieval + legal context only, no LLM
     python run.py check                              data, GPU, models and LLM reachability
 
@@ -108,13 +109,31 @@ def cmd_batch(args, cfg):
 
 
 def cmd_ask(args, cfg):
+    """One question, or with no question an interactive loop: the models load once, not per question."""
     from agentic import Pipeline
     p = Pipeline(cfg, use_llm=not args.no_llm)
-    r = p.ask(args.question, use_llm=not args.no_llm)
-    print(r["final_markdown"])
-    if args.show_thinking and r.get("reasoning"):
-        print("\n--- model reasoning ---\n" + r["reasoning"])
-    log.info("saved to %s", r.get("saved_to"))
+
+    def answer(q):
+        r = p.ask(q, use_llm=not args.no_llm)
+        print(r["final_markdown"])
+        if args.show_thinking and r.get("reasoning"):
+            print("\n--- model reasoning ---\n" + r["reasoning"])
+        log.info("saved to %s", r.get("saved_to"))
+
+    if args.question:
+        return answer(args.question)
+    print("Ready. Type a question and press Enter (empty line, «exit» or Ctrl+C to quit).")
+    while True:
+        try:
+            q = input("\n? ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not q or q.lower() in ("exit", "quit", "q"):
+            break
+        try:
+            answer(q)
+        except Exception as e:                          # one bad question must not end the session
+            log.error("failed: %s: %s", type(e).__name__, e)
 
 
 def cmd_context(args, cfg):
@@ -188,8 +207,8 @@ def main(argv=None):
     b.add_argument("tasks")
     b.add_argument("answers")
     b.add_argument("--resume", action="store_true", help="keep answers already in answers.json")
-    a = sub.add_parser("ask", help="one question")
-    a.add_argument("question")
+    a = sub.add_parser("ask", help="one question; without one, ask several in a row (models load once)")
+    a.add_argument("question", nargs="?")
     a.add_argument("--show-thinking", action="store_true")
     c = sub.add_parser("context", help="retrieval + legal context only")
     c.add_argument("question")

@@ -18,7 +18,7 @@ def _shared() -> Searcher:
     global _searcher
     if _searcher is None:
         cfg = Settings.from_env()
-        _searcher = Searcher(cfg.db_path, cfg.chroma_path, device=cfg.device or None)
+        _searcher = Searcher.from_settings(cfg)
     return _searcher
 
 

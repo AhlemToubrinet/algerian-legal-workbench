@@ -27,6 +27,8 @@ class Settings:
     annex_chars: int = 3000            # annex text per law (the rest stays behind the page link)
     max_visas: int = 8
     device: str = ""                   # "" = cuda if available, else cpu (the gateway reads JO_DEVICE too)
+    rerank_max_length: int = 512       # reranker tokens per (query, passage); 1024 is ~25-60% slower, same top hits
+    replacement_shortlist: int = 10    # repealed article -> new one: rerank only this many (by stored embeddings)
 
     # documents and briefs: plan -> several searches -> one answer
     max_queries: int = 5               # legal questions looked up per document / brief

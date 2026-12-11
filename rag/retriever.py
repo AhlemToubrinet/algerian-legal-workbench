@@ -142,11 +142,12 @@ class Hit:
 
 class Searcher:
     def __init__(self, db_path, chroma_path, device=None, rerank_model=RERANK_MODEL,
-                 rerank_max_length=1024, until=COLLECTION_END):
+                 rerank_max_length=512, until=COLLECTION_END, replacement_shortlist=10):
         import chromadb
         import torch
         from sentence_transformers import CrossEncoder
         self.until = until                        # texts of issues published after this date are never used
+        self.replacement_shortlist = replacement_shortlist
         self._scope = {}
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.db = sqlite3.connect(f"file:{Path(db_path).resolve().as_posix()}?mode=ro&immutable=1", uri=True,
@@ -162,6 +163,11 @@ class Searcher:
         params = inspect.signature(self.reranker.predict).parameters
         self._act = next((p for p in ("activation_fn", "activation_fct") if p in params), None)
         self._identity = torch.nn.Identity()
+
+    @classmethod
+    def from_settings(cls, cfg) -> "Searcher":
+        return cls(cfg.db_path, cfg.chroma_path, device=cfg.device or None,
+                   rerank_max_length=cfg.rerank_max_length, replacement_shortlist=cfg.replacement_shortlist)
 
     def _check_embedding_dimension(self) -> None:
         """Queries are embedded by the gateway; their vectors must match the stored collections in size.
@@ -311,22 +317,32 @@ class Searcher:
     def replacement(self, repealed_quote: str, repealing_texts: list[str], k_per_text=60) -> Hit | None:
         """Best-matching article in the texts that repealed this one (22-298 art. 4 -> 26-153 art. 4).
         Matched against the OLD article's wording, not the question: the question may name the old text."""
-        cands = []
+        cands, embs = [], []
         for tid in repealing_texts[:3]:
             lang = tid.split("-")[0]
             if lang in self.cols:
-                cands += self._get(lang, {"$and": [{"text_id": tid}, {"kind": "article"}]}, limit=k_per_text,
-                                   origin="replacement")
-        cands = [h for h in cands if self.in_scope(h.meta["text_id"])]
+                r = self.cols[lang].get(where={"$and": [{"text_id": tid}, {"kind": "article"}]}, limit=k_per_text,
+                                        include=["documents", "metadatas", "embeddings"])
+                for i, d, m, e in zip(r["ids"], r["documents"], r["metadatas"], r["embeddings"]):
+                    if self.in_scope(m["text_id"]):
+                        cands.append(Hit(i, d, m, {"replacement"}))
+                        embs.append(e)
         if not cands:
             return None
+        # the reranker reads every pair in full (slow): shortlist by the embeddings Chroma already stores
+        if len(cands) > self.replacement_shortlist:
+            import numpy as np
+            q = np.asarray(asyncio.run(aembed([repealed_quote[:1500]]))[0], dtype=np.float32)
+            m = np.asarray(embs, dtype=np.float32)
+            sims = m @ q / (np.linalg.norm(m, axis=1) * np.linalg.norm(q) + 1e-9)
+            cands = [cands[i] for i in np.argsort(-sims)[:self.replacement_shortlist]]
         scores = self._scores([(repealed_quote[:1500], h.doc) for h in cands])
         best = max(zip(cands, scores), key=lambda x: x[1])
         best[0].raw, best[0].prob = best[1], sigmoid(best[1])
         return best[0] if best[0].prob >= 0.5 else None
 
     # ------------------------------------------------------------ main entry
-    def search(self, q, lang=None, k=5, k_vec=40, k_kw=15, where=None, follow_current=True,
+    def search(self, q, lang=None, k=5, k_vec=20, k_kw=15, where=None, follow_current=True,
                cross_lingual=False, min_prob=MIN_PROB):
         t0 = time.time()
         lang = lang or detect_lang(q)
