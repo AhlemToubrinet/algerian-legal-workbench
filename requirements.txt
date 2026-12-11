@@ -1,0 +1,16 @@
+# Workbench core (inference). Versions pinned to the environment that built the Chroma collections.
+# torch: install the build for your machine first, e.g. GPU (CUDA 12.6):
+#   pip install torch --index-url https://download.pytorch.org/whl/cu126
+#   (CPU only: pip install torch)
+chromadb==1.5.8
+sentence-transformers==6.3.0
+transformers==5.27.0
+tokenizers==0.23.3
+huggingface_hub==2.7.0
+safetensors==0.8.0
+numpy==2.4.6
+openai==3.66.0
+PyYAML
+# documents of the task file (PDF / Word)
+pymupdf
+python-docx
