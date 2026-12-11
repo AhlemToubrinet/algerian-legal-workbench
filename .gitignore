@@ -27,3 +27,6 @@ Thumbs.db
 
 # Run outputs (answers, logs, saved results)
 outputs/
+
+# LLM / embedding cache (gateway)
+.llm_cache/

@@ -15,6 +15,7 @@ Everything except the two models comes from jo.sqlite + the Chroma folder.
 """
 from __future__ import annotations
 
+import asyncio
 import html
 import inspect
 import math
@@ -25,9 +26,10 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..gateway import aembed
+from ..gateway.config import RERANK_MODEL
+
 COLLECTION = {"ar": "jo_ar", "fr": "jo_fr"}
-EMBED_MODEL = "BAAI/bge-m3"
-RERANK_MODEL = "BAAI/bge-reranker-v2-m3"
 
 # reranker raw scores (logits): > 0 relevant, < 0 not. Probabilities = sigmoid(raw).
 CONFIDENT_PROB = 0.70        # best result at least this -> confident
@@ -128,11 +130,11 @@ class Hit:
 
 
 class Searcher:
-    def __init__(self, db_path, chroma_path, device=None, embed_model=EMBED_MODEL, rerank_model=RERANK_MODEL,
+    def __init__(self, db_path, chroma_path, device=None, rerank_model=RERANK_MODEL,
                  rerank_max_length=1024, until=COLLECTION_END):
         import chromadb
         import torch
-        from sentence_transformers import CrossEncoder, SentenceTransformer
+        from sentence_transformers import CrossEncoder
         self.until = until                        # texts of issues published after this date are never used
         self._scope = {}
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -141,15 +143,24 @@ class Searcher:
         self.db.row_factory = sqlite3.Row
         self.client = chromadb.PersistentClient(path=str(chroma_path))
         self.cols = {lang: self.client.get_collection(name) for lang, name in COLLECTION.items()}
-        self.embedder = SentenceTransformer(embed_model, device=self.device)
+        self._check_embedding_dimension()
         self.reranker = CrossEncoder(rerank_model, device=self.device, max_length=rerank_max_length)
         if self.device == "cuda":
-            self.embedder.half()
             self.reranker.model.half()
         # raw scores: the activation argument changed name across sentence-transformers versions
         params = inspect.signature(self.reranker.predict).parameters
         self._act = next((p for p in ("activation_fn", "activation_fct") if p in params), None)
         self._identity = torch.nn.Identity()
+
+    def _check_embedding_dimension(self) -> None:
+        """Queries are embedded by the gateway; their vectors must match the stored collections in size.
+        (Same size is necessary, not sufficient: the model itself is fixed by the index build, see the README.)"""
+        probe = len(asyncio.run(aembed(["probe"]))[0])
+        for lang, col in self.cols.items():
+            stored = col.get(limit=1, include=["embeddings"])["embeddings"]
+            if len(stored) and len(stored[0]) != probe:
+                raise RuntimeError(f"collection {COLLECTION[lang]} stores {len(stored[0])}-dim vectors but the "
+                                   f"embedding model gives {probe}-dim: set EMBEDDING_MODEL to the model the index was built with")
 
     # ------------------------------------------------------------ collection window
     def issue_date(self, text_id) -> str | None:
@@ -191,7 +202,7 @@ class Searcher:
 
     # ------------------------------------------------------------ candidates
     def _vector(self, q, lang, k, where):
-        emb = self.embedder.encode([q], normalize_embeddings=True).tolist()
+        emb = asyncio.run(aembed([q]))
         r = self.cols[lang].query(query_embeddings=emb, n_results=k, where=where or None)
         return [Hit(i, d, m, {"vector"}, vec_distance=dist)
                 for i, d, m, dist in zip(r["ids"][0], r["documents"][0], r["metadatas"][0], r["distances"][0])]

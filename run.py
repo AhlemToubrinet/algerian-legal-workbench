@@ -10,10 +10,11 @@ Run it from the repository root. Other commands:
     python run.py check                              data, GPU, models and LLM reachability
 
 Options (any command, before the command name):
-    --profile hosted|local|gemini   LLM profile of config/models.yaml (default: its `active` profile)
-    --model NAME  --base-url URL    override the profile's model / endpoint
+    --profile hosted|local|gemini|mock   model: a profile of config/models.yaml (sets MODEL)
     --n-sources N  --device cpu|cuda  --no-llm  -v
-Every setting can also be given as an environment variable JO_<NAME> (e.g. JO_LLM_PROFILE=local).
+Model and embeddings are chosen by environment variables (see the README, «AI gateway»):
+    MODEL=hosted|local|gemini|mock    MODEL_FAST (optional)    EMBEDDING_MODEL (must match the index)
+Every other setting can also be given as an environment variable JO_<NAME> (e.g. JO_N_SOURCES=5).
 API keys are read from the environment or .env (see .env.example), never written anywhere.
 """
 from __future__ import annotations
@@ -21,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -126,7 +128,10 @@ def cmd_context(args, cfg):
 
 def cmd_check(args, cfg):
     ok = True
-    print(f"profile   : {cfg.llm_profile} -> {cfg.llm_model} @ {cfg.llm_base_url}")
+    from workbench.gateway import describe
+    from workbench.gateway.config import embedding_model
+    print(f"model     : {describe()}")
+    print(f"embedding : {embedding_model()}")
     print(f"jo.sqlite : {cfg.db_path} {'OK' if cfg.db_path.exists() else 'MISSING'}")
     print(f"chroma    : {cfg.chroma_path} {'OK' if cfg.chroma_path.exists() else 'MISSING'}")
     v = cfg.chroma_path / "VERSION.txt"
@@ -142,16 +147,18 @@ def cmd_check(args, cfg):
         ok = False
         print("missing package:", e)
     if not args.no_llm:
+        import asyncio
+        from datetime import datetime
+        from workbench.gateway import TextAnswer, acall, list_models
         try:
-            from workbench.gateway import LLM
-            llm = LLM(cfg)
             try:
-                models = llm.models()
-                print(f"llm       : {cfg.llm_base_url} reachable | {cfg.llm_model} "
-                      f"{'available' if cfg.llm_model in models else 'NOT in the list: ' + ', '.join(models[:10])}")
-            except Exception:
-                a, _, info = llm.complete("Reply with one word.", "Say OK.")
-                print(f"llm       : {cfg.llm_model} answered «{a[:40]}» ({info.get('finish_reason')})")
+                print(f"llm       : {len(list_models())} models listed by the endpoint")
+            except Exception as e:                      # some endpoints do not list models: not fatal
+                print(f"llm       : model list not available ({type(e).__name__})")
+            # a fresh question each time, so the cache cannot answer for the live endpoint
+            out = asyncio.run(acall("check", "Reply with one word.",
+                                    f"Say OK. ({datetime.now().isoformat()})", TextAnswer))
+            print(f"llm       : answered «{out.answer[:40]}» ({out.info.get('finish_reason')})")
         except Exception as e:
             ok = False
             print(f"llm       : FAILED {type(e).__name__}: {e}")
@@ -171,9 +178,7 @@ def main(argv=None):
         if len(js) >= 2:
             argv.insert(js[0], "batch")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--profile", dest="llm_profile", help="LLM profile of config/models.yaml")
-    ap.add_argument("--model", dest="llm_model")
-    ap.add_argument("--base-url", dest="llm_base_url")
+    ap.add_argument("--profile", help="model: a profile of config/models.yaml, or mock (sets MODEL)")
     ap.add_argument("--n-sources", dest="n_sources", type=int)
     ap.add_argument("--device")
     ap.add_argument("--no-llm", action="store_true", help="retrieval + context only")
@@ -191,8 +196,9 @@ def main(argv=None):
     sub.add_parser("check", help="check data, packages, GPU and LLM")
     args = ap.parse_args(argv)
 
-    cfg = Settings.from_env(llm_profile=args.llm_profile, llm_model=args.llm_model, llm_base_url=args.llm_base_url,
-                            n_sources=args.n_sources, device=args.device)
+    if args.profile:
+        os.environ["MODEL"] = args.profile          # the one setting that picks the model (see the gateway)
+    cfg = Settings.from_env(n_sources=args.n_sources, device=args.device)
     setup_logging(cfg.out_dir, args.verbose)
     {"batch": cmd_batch, "ask": cmd_ask, "context": cmd_context, "check": cmd_check}[args.cmd](args, cfg)
 

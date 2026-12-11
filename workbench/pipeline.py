@@ -14,6 +14,7 @@ Every step is recorded in result["steps"] (the work is shown), and every result 
 """
 from __future__ import annotations
 
+import asyncio
 import datetime
 import json
 import logging
@@ -24,7 +25,7 @@ from pathlib import Path
 from .ask import SYSTEM_ASK, ask_prompt
 from .check import SYSTEM_CHECK, read_document
 from .draft import SYSTEM_DRAFT
-from .gateway import split_thinking
+from .gateway import Plan, TextAnswer, acall, describe, split_thinking
 from .labels import T
 from .prompts import PLAN_PROMPT, plan_prompt, task_prompt
 from .retrieval import ContextBuilder
@@ -48,11 +49,9 @@ class Pipeline:
         self.context = ContextBuilder(self.searcher, self.cfg)
         log.info("retriever ready on %s in %.0fs (%s)", self.searcher.device, time.time() - t0,
                  {l: c.count() for l, c in self.searcher.cols.items()})
-        self.llm = None
+        self.llm_ready = use_llm                  # the model is called through the gateway (acall)
         if use_llm:
-            from .gateway import LLM
-            self.llm = LLM(self.cfg)
-            log.info("llm: %s", self.llm.name)
+            log.info("llm: %s", describe())
 
     # ================================================================ tasks
     def ask(self, question: str, n: int | None = None, lang: str | None = None, use_llm: bool = True,
@@ -101,7 +100,7 @@ class Pipeline:
     def _task(self, kind, instruction, material, t0, use_llm, save, source_name=None):
         lang = detect_lang(instruction or material[:2000])
         steps = []
-        plan = self._plan(kind, instruction, material, lang) if use_llm and self.llm else None
+        plan = self._plan(kind, instruction, material, lang) if use_llm and self.llm_ready else None
         queries = (plan or {}).get("queries") or [instruction or material[:300]]
         lang = (plan or {}).get("language") if (plan or {}).get("language") in ("ar", "fr") else lang
         steps.append({"step": "plan", "summary": (plan or {}).get("summary"), "queries": queries,
@@ -129,12 +128,9 @@ class Pipeline:
 
     def _plan(self, kind, instruction, material, lang) -> dict | None:
         try:
-            answer, _, _ = self.llm.complete(PLAN_PROMPT, plan_prompt(kind, instruction, material))
-            m = re.search(r"\{.*\}", answer, re.S)
-            plan = json.loads(m.group(0)) if m else None
-            if plan and isinstance(plan.get("queries"), list):
-                plan["queries"] = [str(q) for q in plan["queries"] if str(q).strip()][: self.cfg.max_queries]
-                return plan
+            p = asyncio.run(acall("plan", PLAN_PROMPT, plan_prompt(kind, instruction, material), Plan))
+            return {"queries": [str(q) for q in p.queries if str(q).strip()][: self.cfg.max_queries],
+                    "language": p.language, "summary": p.summary}
         except Exception as e:
             log.warning("planning failed (%s): using the instruction as the query", e)
         return None
@@ -145,9 +141,10 @@ class Pipeline:
             log.warning("prompt is %d chars: may not fit the model's context (lower n_sources or annex_chars)", len(prompt))
         t1 = time.time()
         answer, reasoning, llm_info, error = "", "", {}, None
-        if use_llm and self.llm is not None and sources:
+        if use_llm and self.llm_ready and sources:
             try:
-                answer, reasoning, llm_info = self.llm.complete(system, prompt)
+                out = asyncio.run(acall("answer", system, prompt, TextAnswer))
+                answer, reasoning, llm_info = out.answer, out.reasoning, dict(out.info)
                 if "</think>" in answer or "<think>" in answer:     # belt and braces: no reasoning in the answer
                     answer, more = split_thinking(answer)
                     reasoning = (reasoning + "\n" + more).strip()

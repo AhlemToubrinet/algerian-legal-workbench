@@ -7,7 +7,7 @@
     check/       document -> findings (document reader, prompts)
     draft/       brief -> draft (prompts)
     verify/      citation check, page links, source table, fallback answer
-    gateway.py   LLM provider and model from config/models.yaml (hosted or local)
+    gateway/     AI gateway: the model (MODEL) and embeddings (EMBEDDING_MODEL), see the README
     pipeline.py  Pipeline: ask(), check_document(), draft_brief(), solve(task)
     settings.py  Settings (JO_* environment variables, run.py flags)
 """

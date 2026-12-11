@@ -1,10 +1,9 @@
 """All settings in one place.
 
-LLM provider and model come from config/models.yaml (`active` profile, see workbench/gateway.py).
+Model selection (provider, model, embedding model, cache, concurrency) is in the AI gateway:
+see workbench/gateway/config.py and the README section «AI gateway».
 Everything else has a default here and can be overridden with an environment variable
-JO_<FIELD NAME IN CAPITALS> (e.g. JO_N_SOURCES=5, JO_DEVICE=cpu, JO_LLM_PROFILE=local)
-or with the flags of run.py. API keys are never stored here: they are read from the
-environment (or a .env file at the repository root), under the name given by the profile.
+JO_<FIELD NAME IN CAPITALS> (e.g. JO_N_SOURCES=5, JO_DEVICE=cpu) or with the flags of run.py.
 """
 from __future__ import annotations
 
@@ -13,7 +12,6 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent          # repository root
-MODELS_YAML = ROOT / "config" / "models.yaml"
 
 
 @dataclass
@@ -28,23 +26,13 @@ class Settings:
     k_retrieve: int = 8                # retrieved before keeping the best n_sources
     annex_chars: int = 3000            # annex text per law (the rest stays behind the page link)
     max_visas: int = 8
-    device: str = ""                   # "" = cuda if available, else cpu
+    device: str = ""                   # "" = cuda if available, else cpu (the gateway reads JO_DEVICE too)
 
     # documents and briefs: plan -> several searches -> one answer
     max_queries: int = 5               # legal questions looked up per document / brief
     per_query: int = 3                 # articles kept per search
     task_sources: int = 6              # distinct articles given to the model in the end
 
-    # LLM: filled from the active profile of config/models.yaml (flags / JO_* can override)
-    llm_profile: str = ""              # "" = the `active` profile of models.yaml
-    llm_base_url: str = ""
-    llm_model: str = ""
-    llm_api_key_env: str = ""
-    temperature: float = 0.6
-    top_p: float = 0.95
-    max_tokens: int = 8192             # reasoning + answer; doubled once if the answer gets cut
-    llm_timeout: int = 300             # seconds
-    llm_retries: int = 2
     max_prompt_chars: int = 60000      # warning above this
 
     # batch run (tasks.json -> answers.json)
@@ -52,22 +40,15 @@ class Settings:
 
     @classmethod
     def from_env(cls, **overrides) -> "Settings":
-        from .gateway import load_dotenv, load_profile
+        from .gateway.config import load_dotenv
         load_dotenv(ROOT / ".env")
         s = cls()
         for f in fields(cls):
             raw = os.environ.get(f"JO_{f.name.upper()}")
             if raw not in (None, ""):
                 setattr(s, f.name, _cast(getattr(s, f.name), raw))
-        profile_name = overrides.get("llm_profile") or s.llm_profile
-        name, profile = load_profile(MODELS_YAML, profile_name or None)
-        s.llm_profile = name
-        for key, value in profile.items():             # the profile fills the llm_* fields it defines
-            field = key if key in ("temperature", "top_p", "max_tokens") else f"llm_{key}"
-            if hasattr(s, field) and os.environ.get(f"JO_{field.upper()}") in (None, ""):
-                setattr(s, field, _cast(getattr(s, field), str(value)))
         for k, v in overrides.items():
-            if v is not None and k != "llm_profile":
+            if v is not None:
                 setattr(s, k, _cast(getattr(s, k), v) if isinstance(v, str) else v)
         for k in ("db_path", "chroma_path", "out_dir"):
             p = Path(getattr(s, k))
