@@ -35,7 +35,6 @@ RETRIEVAL_STEPS = {"retrieve", "complete_sources"}
 
 
 class Pipeline:
-<<<<<<< Updated upstream
     def __init__(self, settings: Settings | None = None, use_llm: bool = True, runtime: Runtime | None = None):
         """`runtime`: reuse an existing Runtime (tests pass one with a fake retriever); otherwise the retriever
         is loaded here, as before, and shared with the process-wide runtime."""
@@ -46,7 +45,7 @@ class Pipeline:
                 if not Path(p).exists():
                     raise FileNotFoundError(f"{what} not found at {p}")
             t0 = time.time()
-            searcher = Searcher(self.cfg.db_path, self.cfg.chroma_path, device=self.cfg.device or None)
+            searcher = Searcher.from_settings(self.cfg)
             log.info("retriever ready on %s in %.0fs (%s)", searcher.device, time.time() - t0,
                      {l: c.count() for l, c in searcher.cols.items()})
             runtime = Runtime(self.cfg, searcher=searcher, context=ContextBuilder(searcher, self.cfg))
@@ -54,19 +53,6 @@ class Pipeline:
         self.rt = runtime
         self.context = runtime.context
         self.searcher = self.context.S
-=======
-    def __init__(self, settings: Settings | None = None, use_llm: bool = True):
-        from rag.retriever import Searcher
-        self.cfg = settings or Settings.from_env()
-        for p, what in ((self.cfg.db_path, "jo.sqlite"), (self.cfg.chroma_path, "chroma folder")):
-            if not Path(p).exists():
-                raise FileNotFoundError(f"{what} not found at {p}")
-        t0 = time.time()
-        self.searcher = Searcher.from_settings(self.cfg)
-        self.context = ContextBuilder(self.searcher, self.cfg)
-        log.info("retriever ready on %s in %.0fs (%s)", self.searcher.device, time.time() - t0,
-                 {l: c.count() for l, c in self.searcher.cols.items()})
->>>>>>> Stashed changes
         self.llm_ready = use_llm                  # the model is called through the gateway (acall)
         if use_llm:
             log.info("llm: %s", describe())

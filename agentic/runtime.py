@@ -57,7 +57,7 @@ class Runtime:
                     if not Path(p).exists():
                         raise FileNotFoundError(f"{what} not found at {p}")
                 t0 = time.time()
-                self._searcher = Searcher(self.cfg.db_path, self.cfg.chroma_path, device=self.cfg.device or None)
+                self._searcher = Searcher.from_settings(self.cfg)
                 log.info("runtime: retriever ready on %s in %.0fs", self._searcher.device, time.time() - t0)
             from rag.context import ContextBuilder
             self._context = ContextBuilder(self._searcher, self.cfg)
