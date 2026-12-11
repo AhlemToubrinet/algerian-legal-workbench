@@ -26,8 +26,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..gateway import aembed
-from ..gateway.config import RERANK_MODEL
+from gateway import aembed
+from gateway.config import RERANK_MODEL
 
 COLLECTION = {"ar": "jo_ar", "fr": "jo_fr"}
 

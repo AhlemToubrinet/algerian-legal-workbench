@@ -10,6 +10,7 @@ huggingface_hub==2.7.0
 safetensors==0.8.0
 numpy==2.4.6
 openai==3.66.0
+pydantic==2.14.4
 PyYAML
 # documents of the task file (PDF / Word)
 pymupdf

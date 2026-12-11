@@ -6,9 +6,9 @@ import asyncio
 
 import pytest
 
-from workbench.gateway import Plan, ProviderError, SchemaValidationError, TextAnswer, acall, aembed, snapshot
-from workbench.gateway import embed, llm, usage
-from workbench.gateway.llm import extract_json, split_thinking
+from gateway import Plan, ProviderError, SchemaValidationError, TextAnswer, acall, aembed, snapshot
+from gateway import embed, llm, usage
+from gateway.llm import extract_json, split_thinking
 
 
 @pytest.fixture(autouse=True)

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from ..labels import T
+from rag.labels import T
 
 TAG_RX = re.compile(r"\[(S\d+(?:-R)?)\]")
 

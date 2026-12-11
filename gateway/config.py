@@ -18,11 +18,11 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]          # repository root
+ROOT = Path(__file__).resolve().parents[1]          # repository root
 MODELS_YAML = ROOT / "config" / "models.yaml"
 MOCK = "mock"
 DEFAULT_EMBEDDING_MODEL = "BAAI/bge-m3"             # the model the Chroma collections were built with
-RERANK_MODEL = "BAAI/bge-reranker-v2-m3"           # local cross-encoder used by retrieval/search.py
+RERANK_MODEL = "BAAI/bge-reranker-v2-m3"           # local cross-encoder used by rag/retriever.py
 
 
 @dataclass(frozen=True)

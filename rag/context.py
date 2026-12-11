@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import re
 
-from ..labels import T
-from .search import LABELS, clean
+from .labels import T
+from .retriever import LABELS, clean
 
 LABEL_RX = {"ar": re.compile(r"[”“\"«]?\s*المادّ?ة\s+(\d+(?:\s*مكرّ?ر(?:\s*\d+)?)?)\s*[:：]"),
             "fr": re.compile(r"[«\"“]?\s*Art(?:icle)?\.?\s*(\d+(?:\s*(?:bis|ter|quater))?)\s*\.?\s*[—–\-]", re.I)}

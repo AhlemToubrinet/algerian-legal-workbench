@@ -2,9 +2,9 @@
 
 Callers import from here and nothing else model-related:
 
-    from workbench.gateway import acall, aembed, Plan, TextAnswer
+    from gateway import acall, aembed, Plan, TextAnswer
 
-The gateway never imports the workbench; the dependency is one-way.
+The gateway never imports rag, agentic or api; the dependency is one-way.
 Model choice: the MODEL environment variable (see config.py and config/models.yaml).
 """
 from .embed import aembed

@@ -29,7 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from workbench.settings import Settings  # noqa: E402
+from agentic import Settings  # noqa: E402
 
 log = logging.getLogger("workbench")
 
@@ -75,7 +75,7 @@ def write_json(path: Path, obj):
 
 # ------------------------------------------------------------------ commands
 def cmd_batch(args, cfg):
-    from workbench import Pipeline
+    from agentic import Pipeline
     t_start = time.time()
     tasks_path, out_path = Path(args.tasks), Path(args.answers)
     tasks = load_tasks(tasks_path)
@@ -108,7 +108,7 @@ def cmd_batch(args, cfg):
 
 
 def cmd_ask(args, cfg):
-    from workbench import Pipeline
+    from agentic import Pipeline
     p = Pipeline(cfg, use_llm=not args.no_llm)
     r = p.ask(args.question, use_llm=not args.no_llm)
     print(r["final_markdown"])
@@ -118,7 +118,7 @@ def cmd_ask(args, cfg):
 
 
 def cmd_context(args, cfg):
-    from workbench import Pipeline
+    from agentic import Pipeline
     p = Pipeline(cfg, use_llm=False)
     sources, res = p.context.build(args.question)
     print(f"[{res['lang']}] confident={res['confident']} best={res['best_prob']}\n")
@@ -128,8 +128,8 @@ def cmd_context(args, cfg):
 
 def cmd_check(args, cfg):
     ok = True
-    from workbench.gateway import describe
-    from workbench.gateway.config import embedding_model
+    from gateway import describe
+    from gateway.config import embedding_model
     print(f"model     : {describe()}")
     print(f"embedding : {embedding_model()}")
     print(f"jo.sqlite : {cfg.db_path} {'OK' if cfg.db_path.exists() else 'MISSING'}")
@@ -149,7 +149,7 @@ def cmd_check(args, cfg):
     if not args.no_llm:
         import asyncio
         from datetime import datetime
-        from workbench.gateway import TextAnswer, acall, list_models
+        from gateway import TextAnswer, acall, list_models
         try:
             try:
                 print(f"llm       : {len(list_models())} models listed by the endpoint")
@@ -163,7 +163,7 @@ def cmd_check(args, cfg):
             ok = False
             print(f"llm       : FAILED {type(e).__name__}: {e}")
     if ok and cfg.db_path.exists() and cfg.chroma_path.exists():
-        from workbench import Pipeline
+        from agentic import Pipeline
         p = Pipeline(cfg, use_llm=False)
         r = p.searcher.search("تعيين المدير العام", k=1)
         print(f"retrieval : OK ({r['timing']['total']:.2f}s) -> {r['results'][0]['citation'] if r['results'] else 'nothing'}")

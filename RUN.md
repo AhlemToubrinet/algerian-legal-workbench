@@ -169,7 +169,7 @@ The last line is `all good` or `something is missing`.
 To check without calling a model:
 
 ```powershell
-python run.py check --no-llm
+python run.py --no-llm check
 ```
 
 **Status:** not yet verified. This section will be updated with the real output.
@@ -240,7 +240,7 @@ in this section are fully offline.
 
 ## 8. Where the model code lives
 
-Everything that talks to a model is in `workbench/gateway/`:
+Everything that talks to a model is in `gateway/`:
 
 | File | Job |
 |---|---|
@@ -251,8 +251,8 @@ Everything that talks to a model is in `workbench/gateway/`:
 | `usage.py` | counters: calls, cache hits, tokens |
 | `errors.py` | `GatewayError`, `SchemaValidationError`, `ProviderError` |
 
-The rest of the code imports only from `workbench.gateway`. The reranker
-(`workbench/retrieval/search.py`) is a local model and is not behind the gateway.
+The rest of the code imports only from `gateway`. The reranker
+(`rag/retriever.py`) is a local model and is not behind the gateway.
 
 ---
 

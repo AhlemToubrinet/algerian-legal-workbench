@@ -5,6 +5,17 @@ A bilingual (Arabic / French) legal workbench grounded only in the Journal Offic
 checks documents against the law (Check) and drafts new ones (Draft). Every claim
 is one click from the gazette page it comes from.
 
+## Architecture
+
+    gateway/   model access only: acall (LLM), aembed (embeddings)
+    rag/       retrieval and legal context: retrieve, get_passage, build_index
+    agentic/   ask / check / draft / verify workflows, Pipeline, TaskOutput
+    api/       HTTP back end for web/          web/   front end
+
+Dependencies point one way: gateway ← rag ← agentic ← api ← web.
+rag uses the gateway only for embeddings; agentic calls the LLM through it.
+The reranker (rag/retriever.py) is a local model and is not behind the gateway.
+
 ## Run command
 
 ```bash
@@ -28,7 +39,7 @@ Model provider and model are selected by one environment variable, `MODEL`. Embe
 | `LLM_CONCURRENCY` | `8` | parallel provider calls |
 | `TASK_TIMEOUT` | `240` | seconds per provider call |
 
-The gateway is the only place that calls a model: `workbench/gateway/` (`acall`, `aembed`). API keys are read from the environment or `.env` under the name each profile gives (`api_key_env`), never stored in the code.
+The gateway is the only place that calls a model: `gateway/` (`acall`, `aembed`). API keys are read from the environment or `.env` under the name each profile gives (`api_key_env`), never stored in the code.
 
 **Hosted run** (the key goes in `.env`, see `.env.example`):
 
@@ -61,9 +72,9 @@ The reranker (`BAAI/bge-reranker-v2-m3`) is a local model used by retrieval, out
 | Folder | Content | Owner |
 |---|---|---|
 | `collection/` | Scraper, PDF parsing, segmentation, FR/AR alignment, amendments | A |
-| `workbench/retrieval`, `ask`, `verify` | Hybrid retrieval, Ask, citation checks | B |
-| `workbench/check`, `draft` | Agentic Check and Draft workflows | C |
-| `web/`, `config/`, `workbench/gateway/` | Interface, AI gateway | D |
+| `rag/`, `agentic/ask`, `agentic/verify` | Hybrid retrieval, Ask, citation checks | B |
+| `agentic/check`, `agentic/draft` | Agentic Check and Draft workflows | C |
+| `web/`, `config/`, `gateway/` | Interface, AI gateway | D |
 | `api/` | FastAPI serving the core to the UI | shared |
 | `eval/`, `tests/` | Dev set, scoring harness, tests | shared |
 | `docs/` | Architecture, solution document, video, screenshots | shared |

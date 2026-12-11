@@ -1,6 +1,6 @@
 """The whole inference in one object.
 
-    from workbench import Pipeline
+    from agentic import Pipeline
     p = Pipeline()                                  # loads Chroma, SQLite, embedder, reranker, LLM (gateway)
     r = p.ask("ما هي مهام الوكالة الجزائرية لترقية الاستثمار؟")
     print(r["final_markdown"])
@@ -25,12 +25,12 @@ from pathlib import Path
 from .ask import SYSTEM_ASK, ask_prompt
 from .check import SYSTEM_CHECK, read_document
 from .draft import SYSTEM_DRAFT
-from .gateway import Plan, TextAnswer, acall, describe, split_thinking
-from .labels import T
+from gateway import Plan, TextAnswer, acall, describe, split_thinking
+from rag.labels import T
 from .prompts import PLAN_PROMPT, plan_prompt, task_prompt
-from .retrieval import ContextBuilder
-from .retrieval.search import LABELS, detect_lang
-from .settings import Settings
+from rag import ContextBuilder
+from rag.retriever import LABELS, detect_lang
+from rag.settings import Settings
 from .verify import citations
 
 log = logging.getLogger("workbench")
@@ -39,7 +39,7 @@ REFUSED_RX = re.compile(r"^\s*\**\[?REFUSED\]?\**\s*", re.I)
 
 class Pipeline:
     def __init__(self, settings: Settings | None = None, use_llm: bool = True):
-        from .retrieval.search import Searcher
+        from rag.retriever import Searcher
         self.cfg = settings or Settings.from_env()
         for p, what in ((self.cfg.db_path, "jo.sqlite"), (self.cfg.chroma_path, "chroma folder")):
             if not Path(p).exists():

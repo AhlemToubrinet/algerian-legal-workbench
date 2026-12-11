@@ -1,7 +1,7 @@
 """All settings in one place.
 
 Model selection (provider, model, embedding model, cache, concurrency) is in the AI gateway:
-see workbench/gateway/config.py and the README section «AI gateway».
+see gateway/config.py and the README section «AI gateway».
 Everything else has a default here and can be overridden with an environment variable
 JO_<FIELD NAME IN CAPITALS> (e.g. JO_N_SOURCES=5, JO_DEVICE=cpu) or with the flags of run.py.
 """
@@ -40,7 +40,7 @@ class Settings:
 
     @classmethod
     def from_env(cls, **overrides) -> "Settings":
-        from .gateway.config import load_dotenv
+        from gateway.config import load_dotenv
         load_dotenv(ROOT / ".env")
         s = cls()
         for f in fields(cls):

@@ -4,7 +4,7 @@ Providers are OpenAI-compatible endpoints chosen by a profile in config/models.y
 (see config.py). The gateway adds: validation against a schema with up to three attempts,
 transport retries, content-addressed caching, a concurrency limit and usage counters.
 
-    from workbench.gateway import acall, Plan, TextAnswer
+    from gateway import acall, Plan, TextAnswer
     plan = await acall("plan", SYSTEM, prompt, Plan)          # JSON, validated
     out = await acall("answer", SYSTEM, prompt, TextAnswer)   # free text
     out.answer, out.reasoning, out.info
