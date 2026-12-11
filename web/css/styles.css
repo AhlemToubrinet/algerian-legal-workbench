@@ -12,6 +12,7 @@
   --robe: #3A2314;
   --brown-700: #5A3519;
   --brown-500: #8A5328;
+  --stage: #B07A4C;
   --brown-200: #E3C8A6;
   --brown-100: #F2E2CC;
   --brown-50: #FAF1E4;
@@ -228,7 +229,7 @@ html[dir="rtl"] .stamp { letter-spacing: 0; text-transform: none; font-size: 13p
 .hero { display: grid; grid-template-columns: 1.15fr 1fr; gap: 40px; align-items: center; padding-top: 12px; }
 .hero-art {
   aspect-ratio: 1; width: 100%; max-width: 440px; justify-self: center;
-  border-radius: 50%; background: var(--brown-500); border: 6px solid var(--ink);
+  border-radius: 50%; background: var(--stage); border: 6px solid var(--ink);
   display: grid; place-items: center; overflow: hidden; position: relative;
 }
 .hero-art .mascot--body { width: 78%; margin-top: 6%; }

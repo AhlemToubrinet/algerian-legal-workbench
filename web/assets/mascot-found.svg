@@ -14,7 +14,4 @@
 <path d="M107 123C108.657 123 110 122.105 110 121C110 119.895 108.657 119 107 119C105.343 119 104 119.895 104 121C104 122.105 105.343 123 107 123Z" fill="#FFF4E2"/>
 <path d="M72 134C97.3333 167.333 122.667 167.333 148 134C122.667 143.333 97.3333 143.333 72 134Z" fill="#24160D"/>
 <path d="M94.8 155C104.933 147 115.067 147 125.2 155C115.067 160.333 104.933 160.333 94.8 155Z" fill="#C8572B"/>
-<path d="M72 134C97.3333 167.333 122.667 167.333 148 134C122.667 143.333 97.3333 143.333 72 134Z" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" stroke="#24160D"/>
-<path d="M72 134C68 133.333 65.3333 130.667 64 126" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke="#24160D"/>
-<path d="M148 134C152 133.333 154.667 130.667 156 126" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke="#24160D"/>
 </svg>
