@@ -24,3 +24,9 @@ answers.json
 *.log
 .DS_Store
 Thumbs.db
+
+# Run outputs (answers, logs, saved results)
+outputs/
+
+# LLM / embedding cache (gateway)
+.llm_cache/

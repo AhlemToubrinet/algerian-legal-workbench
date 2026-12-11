@@ -1,9 +1,29 @@
-# AI gateway: change `active` to switch provider and model.
+# AI gateway: change `active` to switch provider and model (or JO_LLM_PROFILE / run.py --profile).
+# Every profile is an OpenAI-compatible chat endpoint. API keys are read from the environment
+# variable named by api_key_env (put it in .env, see .env.example); local servers need none.
 active: hosted
 
 profiles:
-  hosted:
-    model: "gemini/gemini-2.5-flash"   # TODO: confirm
-  local:
-    model: "ollama/qwen2.5:7b"          # TODO: confirm
-    api_base: "http://localhost:11434"
+  hosted:                                   # ai-grid, Qwen3 thinking model
+    base_url: "https://app.ai-grid.io/v1"
+    model: "Qwen3-30B-A3B-Thinking"
+    api_key_env: "AIGRID_API_KEY"
+    temperature: 0.6                        # Qwen3 thinking: 0.6 / top_p 0.95 (greedy decoding makes it loop)
+    top_p: 0.95
+    max_tokens: 8192                        # reasoning + answer
+
+  local:                                    # Ollama on this laptop:  ollama pull qwen3:8b
+    base_url: "http://localhost:11434/v1"
+    model: "qwen3:8b"
+    api_key_env: ""
+    temperature: 0.6
+    top_p: 0.95
+    max_tokens: 8192
+
+  gemini:                                   # Google's OpenAI-compatible endpoint
+    base_url: "https://generativelanguage.googleapis.com/v1beta/openai/"
+    model: "gemini-2.5-flash"
+    api_key_env: "GEMINI_API_KEY"
+    temperature: 0.1
+    top_p: 0.95
+    max_tokens: 8192

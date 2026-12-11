@@ -1,0 +1,8 @@
+[
+  {"id": "q01", "question": "ما هي مهام الوكالة الجزائرية لترقية الاستثمار في مجال العقار الاقتصادي؟"},
+  {"id": "q02", "question": "Quelle est la composition du conseil d'administration de l'Agence algérienne de promotion de l'investissement ?"},
+  {"id": "q03", "question": "ماذا تنص المادة 4 من المرسوم التنفيذي رقم 22-298؟ وهل ما زالت سارية؟"},
+  {"id": "q04", "question": "Quelle est la recette du couscous royal ?"},
+  {"id": "d01", "document": "files/d01.txt", "instruction": "تحقق من مطابقة هذا العقد للقانون المتعلق بمنح العقار الاقتصادي التابع للأملاك الخاصة للدولة."},
+  {"id": "b01", "brief": "Une PME souhaite obtenir un terrain relevant du foncier économique de l'Etat pour construire une unité de production.", "instruction": "Rédigez une demande d'octroi de foncier économique adressée à l'Agence algérienne de promotion de l'investissement."}
+]
