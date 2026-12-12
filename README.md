@@ -29,6 +29,40 @@ python run.py tasks.json answers.json
   [AGENTIC_SETUP.md](AGENTIC_SETUP.md).
 - What each file of the agentic layer does: [AGENTIC_ARCHITECTURE.md](AGENTIC_ARCHITECTURE.md).
 
+### Web interface and API
+
+The interface (`web/`) and the API skeleton (`api/main.py`) follow [docs/api-contract.md](docs/api-contract.md).
+The API routes answer 501 until they are connected to `agentic.Pipeline`.
+
+#### 1. Interface (works without the backend)
+
+From the repo root:
+
+```powershell
+python -m http.server 8000 --directory web
+```
+
+Open http://localhost:8000/#/fr. The interface uses demo data while `API_MODE` is `"mock"` in `web/js/config.js`.
+
+#### 2. Backend API
+
+After the install in [RUN.md](RUN.md) (venv, torch, `requirements.txt`):
+
+```powershell
+uvicorn api.main:app --reload --port 8080
+```
+
+Check it works: http://localhost:8080/health should answer `{"status": "ok"}`.
+The feature routes answer 501 until their owners implement them (see `docs/api-contract.md`).
+
+#### 3. Connect the interface to the API
+
+Set `API_MODE` to `"live"` in `web/js/config.js` and reload the page.
+
+Model and keys: see «AI gateway» below. Rebuilding the collection: [collection/README.md](collection/README.md).
+
+### Offline tests
+
 ```powershell
 $env:MODEL = "mock"
 python -m pytest tests -q        # offline: no GPU, key, index or network

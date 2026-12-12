@@ -15,3 +15,7 @@ PyYAML
 # documents of the task file (PDF / Word)
 pymupdf
 python-docx
+# API server for the web interface (api/main.py)
+fastapi>=0.110
+uvicorn>=0.29
+python-multipart>=0.0.9
