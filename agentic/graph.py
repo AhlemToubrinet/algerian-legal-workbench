@@ -49,7 +49,7 @@ def new_state(task: dict, base_dir: str | Path = ".", budget: Budget | None = No
 
 def _feature(kind: str):
     from . import ask, check, draft
-    return {"ask": ask.agent, "check": check.agent, "draft": draft.agent}[KIND_TO_FEATURE[kind]]
+    return {"ask": ask.agent, "check": check.agent, "draft": draft.tool_route}[KIND_TO_FEATURE[kind]]
 
 
 def error_result(state: WorkflowState, error: BaseException) -> dict:

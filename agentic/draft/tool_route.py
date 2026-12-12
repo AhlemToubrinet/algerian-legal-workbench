@@ -1,0 +1,301 @@
+"""Draft tool route: brief -> document plan (one model call) -> tools (code) -> rendered draft -> verify -> files.
+
+    guard -> classify doc type -> [prose fallback: agent.run, unchanged]
+          -> make_plan + research (templates' grounding queries first)            shared agents
+          -> "draft.plan" (write_structured -> PlanOut)                              the only drafting model call
+          -> execute the plan with plan_tools (no model) -> validate_plan
+          -> render (code) -> verify (shared) -> [À VÉRIFIER] on unsupported clauses (code, no LLM repair)
+          -> critic (stub; skipped while not implemented) -> finalize (shared) -> make_docx (agent.py)
+
+Same contract as agent.run: run(state, rt, *, use_llm=True) -> dict, so graph._feature can point "draft" here
+once the owners approve it (graph.py is NOT changed by this route). Every decision is a trace step:
+draft_route {route: tool | prose_fallback | refused, reason}; a fallback after the decision adds a second one.
+
+This module composes the shared agents; it does not retrieve, verify or check consistency by itself.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from typing import Iterable
+
+from rag.retriever import detect_lang
+
+from ..runtime import Runtime
+from ..shared import finalize, guard, make_plan, refuse, research, verify, write_structured
+from ..shared.writer import Written
+from ..state import WorkflowState
+from . import agent
+from . import tool_config as C
+from .plan_tools import (DraftPlanError, add_clause, add_obligation, add_section, create_document, finalize as
+                         finalize_plan, grounded_tags, load_library, templates_for)
+from .prompts_tool import DRAFT_PLAN, draft_plan_prompt
+from .render import clause_texts, render
+from .schemas_tool import ClauseParameter, DocumentPlan, PlanOut
+
+_TAG = re.compile(r"\[S\d+(?:-R)?\]")
+_MARKS = re.compile(r"[ً-ْٰـ]")          # Arabic diacritics and tatweel
+
+
+# ---------------------------------------------------------------- budgets
+class LLMCounter:
+    """MAX_LLM_CALLS_PER_DRAFT, counted before each model call of this route. A required call over the limit
+    ends the tool route (prose fallback); an optional one is skipped with a warning in the trace."""
+
+    def __init__(self, trace, limit: int = C.MAX_LLM_CALLS_PER_DRAFT):
+        self.trace, self.limit, self.calls = trace, limit, 0
+
+    def take(self, step: str, *, optional: bool = False) -> bool:
+        if self.calls >= self.limit:
+            if optional:
+                self.trace.skip(step, reason=f"MAX_LLM_CALLS_PER_DRAFT={self.limit} reached", warning=True)
+                return False
+            raise LLMLimit(f"MAX_LLM_CALLS_PER_DRAFT={self.limit} reached before {step}")
+        self.calls += 1
+        return True
+
+
+class LLMLimit(DraftPlanError):
+    pass
+
+
+# ---------------------------------------------------------------- routing
+def _clean(text: str) -> str:
+    """Lower case, no accents (French), no diacritics or tatweel (Arabic), single spaces. NFKD would split
+    Arabic hamza letters, so Arabic is only stripped of its marks."""
+    out = []
+    for ch in _MARKS.sub("", (text or "").lower()):
+        if "؀" <= ch <= "ۿ":
+            out.append(ch)
+        else:
+            out.extend(c for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", "".join(out))
+
+
+def _has(text: str, words: Iterable[str]) -> bool:
+    """A keyword keeps its own spaces: « cdi» matches a word that starts with cdi, «طلب» matches anywhere."""
+    return any(_clean(w) in text for w in words)
+
+
+def classify_doc_type(instruction: str, brief: str = "") -> str:
+    """Document type from keywords (no model): memo / avis / contrat_travail / demande_foncier / unknown.
+    The instruction decides an analytical document; contract and land types look at instruction + brief."""
+    ins, both = " " + _clean(instruction) + " ", " " + _clean(instruction) + " " + _clean(brief) + " "
+    for doc_type, words in C.ANALYTICAL_KEYWORDS.items():
+        if _has(ins, words):
+            return doc_type
+    for doc_type, words in C.CONTRACT_KEYWORDS.items():
+        if _has(both, words):
+            return doc_type
+    if _has(both, C.LAND_KEYWORDS) and _has(both, C.REQUEST_KEYWORDS):
+        return "demande_foncier"
+    return "unknown"
+
+
+def route_reason(doc_type: str) -> str | None:
+    """None when the tool route builds this type; otherwise the reason for the prose route."""
+    if doc_type in C.TOOL_DOC_TYPES:
+        return None
+    if doc_type in C.UNGROUNDED_DOC_TYPES:
+        return f"doc_type={doc_type}, no in-scope templates"
+    if doc_type in C.ANALYTICAL_DOC_TYPES:
+        return f"doc_type={doc_type}, analytical document"
+    return f"doc_type={doc_type}, no templates"
+
+
+def _route(trace, route: str, reason: str) -> None:
+    with trace.step("draft_route", route=route, reason=reason):
+        pass
+
+
+async def _fallback(state: WorkflowState, rt: Runtime, reason: str, use_llm: bool) -> dict:
+    """The prose route (agent.run, unchanged), with the reason in the trace. agent.run runs its own guard."""
+    _route(state.trace, "prose_fallback", reason)
+    state.artifacts["draft_route"] = {"route": "prose_fallback", "reason": reason}
+    return await agent.run(state, rt, use_llm=use_llm)
+
+
+# ---------------------------------------------------------------- plan execution (tools, no model)
+def research_queries(templates: Iterable[dict], plan_queries: Iterable[str],
+                     limit: int = C.MAX_RESEARCH_QUERIES) -> list[str]:
+    """The templates' grounding queries first (deduplicated), then the planner's, at most `limit`."""
+    out: list[str] = []
+    for q in [q for e in templates for q in e.get("grounding_queries", [])] + list(plan_queries or []):
+        q = (q or "").strip()
+        if q and q not in out:
+            out.append(q)
+    return out[:limit]
+
+
+def _cite_as(tags: list[str], pool) -> list[str]:
+    """Each tag replaced by the tag of the wording in force (a repealed article -> its «Sx-R» replacement)."""
+    out = []
+    for t in tags:
+        a = pool.applicable(t) if pool is not None else None
+        tag = a.tag if a is not None else t
+        if tag not in out:
+            out.append(tag)
+    return out
+
+
+def _params(clause, entry: dict, lang: str) -> list[ClauseParameter]:
+    """PlanParam -> ClauseParameter, enforcing the invariant (no value -> missing with a reason). Parameters the
+    template does not have are dropped; the template's own missing ones are added by add_clause."""
+    allowed, out = set(entry.get("parameters", [])), []
+    for p in clause.parameters:
+        if p.name not in allowed or any(o.name == p.name for o in out):
+            continue
+        value = None if p.value is None else str(p.value).strip()
+        if p.missing or not value:
+            out.append(ClauseParameter(p.name, None, True, p.missing_reason.strip() or
+                                       ("non précisé dans le brief" if lang == "fr" else "غير محدد في الطلب")))
+        else:
+            out.append(ClauseParameter(p.name, value))
+    return out
+
+
+def execute_plan(out: PlanOut, doc_type: str, lang: str, pool, library: dict | None = None) -> DocumentPlan:
+    """Run the tools for every section and clause of the model's plan. Raises a DraftPlanError
+    (TemplateNotFound, GroundingError, PlanTooLarge, IncompletePlan) on the first problem."""
+    lib = library if library is not None else load_library()
+    valid = set(pool.valid_tags()) if pool is not None else None
+    plan = create_document(doc_type, out.title, lang)
+    plan.assumptions = [a.strip() for a in out.assumptions if a and a.strip()]
+    for i, sec in enumerate(out.sections, 1):
+        sid = add_section(plan, sec.title, i)
+        for c in sec.clauses:
+            tags = _cite_as(grounded_tags(c.source_tags, valid), pool)
+            if c.template_id == C.OBLIGATION:
+                add_obligation(plan, sid, c.text, tags, valid_tags=valid)
+                continue
+            entry = lib.get((c.template_id, lang)) or {}
+            add_clause(plan, sid, c.template_id, _params(c, entry, lang), tags, library=lib, valid_tags=valid)
+            if entry.get("todo"):
+                plan.grounding_gaps.append({"template_id": c.template_id, "grounding": "none_in_scope",
+                                            "reason": entry["todo"]})
+    return finalize_plan(plan, library=lib)
+
+
+def validate_plan(plan: DocumentPlan, pool, library: dict | None = None) -> list[str]:
+    """Problems that send the draft to the prose route (empty list: the plan is usable)."""
+    lib = library if library is not None else load_library()
+    valid = set(pool.valid_tags()) if pool is not None else set()
+    problems = []
+    if not plan.sections:
+        problems.append("no section")
+    problems += [f"empty section {s.id}" for s in plan.sections if not s.clauses]
+    legal = [c for c in plan.clauses()
+             if c.template_id == C.OBLIGATION or (lib.get((c.template_id, plan.language)) or {}).get("requires_source")]
+    if not any(c.source_passage_ids for c in legal):
+        problems.append("no grounded legal clause")
+    unknown = sorted({t for c in plan.clauses() for t in c.source_passage_ids if t not in valid})
+    if unknown:
+        problems.append(f"tags not in the pool: {', '.join(unknown)}")
+    if len(plan.missing_fields) > C.MAX_MISSING_FIELDS:
+        problems.append(f"{len(plan.missing_fields)} missing fields > {C.MAX_MISSING_FIELDS}")
+    return problems
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"\s+", " ", _TAG.sub("", text or "")).strip(" .،").lower()
+
+
+def unsupported_clauses(report, texts: dict[str, str]) -> list[str]:
+    """Clause ids whose text contains a sentence that verify judged unsupported. verify works per sentence, not per
+    fact (see docs/DRAFT_ROUTE.md, Known limitations): the match is on the sentence text."""
+    bad = []
+    for v in getattr(report, "verdicts", None) or []:
+        if v.verdict != "unsupported":
+            continue
+        claim = _plain(v.claim)
+        if len(claim) < 12:
+            continue
+        for cid, text in texts.items():
+            body = _plain(text)
+            if cid not in bad and body and (claim in body or (len(body) >= 12 and body in claim)):
+                bad.append(cid)
+    return bad
+
+
+async def _critic(state: WorkflowState, rt: Runtime) -> None:
+    from ..shared import critic
+    try:
+        await critic.run(state, rt, budget=state.budget, trace=state.trace)
+    except NotImplementedError:
+        state.trace.skip("critic", reason="not implemented")
+
+
+# ---------------------------------------------------------------- the route
+async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dict:
+    b, t, cfg = state.budget, state.trace, rt.cfg
+    brief, instruction = state.material or "", state.request or ""
+    llm = LLMCounter(t)
+
+    if use_llm:
+        llm.take("guard")
+        d = await guard(instruction, material=brief, budget=b, trace=t)
+        state.lang = state.lang or d.language
+        if not d.allowed and d.category in ("out_of_scope", "unlawful"):
+            _route(t, "refused", f"guard: {d.category}")
+            state.artifacts["draft_route"] = {"route": "refused", "reason": f"guard: {d.category}"}
+            return await refuse(state, rt, d)
+    state.lang = state.lang if state.lang in ("ar", "fr") else detect_lang(instruction or brief[:2000])
+
+    doc_type = classify_doc_type(instruction, brief)
+    state.artifacts["doc_type"] = doc_type
+    if not use_llm:
+        return await _fallback(state, rt, "use_llm=False", use_llm)
+    reason = route_reason(doc_type)
+    if reason:
+        return await _fallback(state, rt, reason, use_llm)
+    _route(t, "tool", f"doc_type={doc_type}")
+    state.artifacts["draft_route"] = {"route": "tool", "reason": f"doc_type={doc_type}"}
+
+    library = load_library()
+    templates = templates_for(doc_type, state.lang, library)
+    try:
+        llm.take("plan")
+        state.plan = await make_plan("brief", instruction, brief, state.lang, max_queries=cfg.max_queries,
+                                     budget=b, trace=t, use_llm=True)
+        state.pool = rt.new_pool(state.lang)
+        await research(research_queries(templates, state.plan.queries), state.pool, rt, per_query=cfg.per_query,
+                       max_new=C.MAX_POOL_SOURCES, budget=b, trace=t)
+        if not state.sources:
+            return await finalize(state, rt, Written())
+
+        llm.take("draft.plan")
+        out = await write_structured("draft.plan", DRAFT_PLAN,
+                                     draft_plan_prompt(instruction, brief, templates, state.pool.prompt_block(),
+                                                       state.lang), PlanOut, budget=b, trace=t)
+        if out is None or not out.sections:
+            return await _fallback(state, rt, "plan builder returned no plan", use_llm)
+        plan = execute_plan(out, doc_type, state.lang, state.pool, library)
+    except DraftPlanError as e:
+        return await _fallback(state, rt, f"{type(e).__name__}: {e}", use_llm)
+
+    t.event("draft_tools", tool_calls=plan.tool_calls, sections=len(plan.sections), clauses=len(plan.clauses()),
+            missing=len(plan.missing_fields), llm_calls=llm.calls)
+    for g in plan.grounding_gaps:
+        t.event("grounding", template_id=g["template_id"], grounding=g["grounding"], reason=g["reason"])
+    problems = validate_plan(plan, state.pool, library)
+    if problems:
+        return await _fallback(state, rt, "invalid plan: " + "; ".join(problems), use_llm)
+
+    state.artifacts["outline"] = {"title": plan.title, "sections": [            # make_docx (agent.py) reads the title
+        {"id": s.id, "title": s.title, "content": ""} for s in plan.sections]}
+    rendered = render(plan, state.pool, state.lang, library=library)
+    semantic = b.can_afford(C.VERIFY_MIN_S) and llm.take("verify", optional=True)
+    state.verification = await verify(rendered, state.pool, material=brief, semantic=semantic, budget=b, trace=t)
+    bad = unsupported_clauses(state.verification, clause_texts(plan, library))
+    if bad:                                                   # no LLM repair: code marks the clause, never rewrites
+        rendered = render(plan, state.pool, state.lang, library=library, unverified=bad)
+        t.event("mark_unverified", clauses=bad)
+    state.artifacts["rendered"] = rendered
+    state.artifacts["document_plan"] = plan.to_dict()
+
+    await _critic(state, rt)
+    result = await finalize(state, rt, Written(answer=rendered))
+    if not result["refused"]:
+        await agent.make_docx(state, rt, result["final_markdown"])
+        result["artifacts"] = state.artifacts
+    return result

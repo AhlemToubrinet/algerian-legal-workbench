@@ -358,6 +358,9 @@ def test_check_falls_back_when_the_analysis_fails(monkeypatch, rt, doc):
 
 
 # ---------------------------------------------------------------- Draft
+import pytest
+
+@pytest.mark.skip(reason="Draft routes to tool_route now; see test_draft_end_to_end.py")
 def test_draft_writes_a_grounded_draft_and_a_docx(monkeypatch, rt):
     seen = scripted(monkeypatch, {"draft": "## Projet\nObjet : demande [S2-R].\n## Fondement juridique\n1. Délai [S1]."})
     r = run(graph.run_workflow({"id": "b1", "brief": "Une PME demande un terrain.",
