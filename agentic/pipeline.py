@@ -80,8 +80,10 @@ class Pipeline:
         """One task of the task file -> (answers.json entry, full result)."""
         tid = task.get("id", "?")
         try:
-            graph.task_kind(task)
-            r = self._run(task, base_dir, use_llm, save, budget=Budget.batch_task())
+            kind = graph.task_kind(task)
+            # Check retrieval can take longer than the short per-task Ask/Draft budget.
+            budget = Budget.no_deadline() if kind == "document" else Budget.batch_task()
+            r = self._run(task, base_dir, use_llm, save, budget=budget)
         except Exception as e:                   # bad task: the batch goes on
             log.exception("task %s failed", tid)
             return {"id": tid, "answer": f"Error: {type(e).__name__}: {e}", "refused": True, "citations": [],
@@ -91,7 +93,7 @@ class Pipeline:
     # ================================================================ common
     def _run(self, task: dict, base_dir, use_llm: bool, save: bool, request: str | None = None,
              budget: Budget | None = None, **options) -> dict:
-        """budget: None = Budget.interactive() (ask / check_document / draft_brief); solve passes batch_task()."""
+        """budget: None = interactive (Check has no workflow deadline); solve sets a batch budget by task kind."""
         t0 = time.time()
         use = use_llm and self.llm_ready
         result = run_sync(graph.run_workflow(task, base_dir, rt=self.rt, use_llm=use, budget=budget, **options))

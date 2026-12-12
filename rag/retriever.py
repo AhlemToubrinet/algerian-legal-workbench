@@ -29,6 +29,7 @@ from pathlib import Path
 
 from gateway import aembed
 from gateway.config import RERANK_MODEL
+from .settings import normalize_device
 
 COLLECTION = {"ar": "jo_ar", "fr": "jo_fr"}
 
@@ -149,7 +150,17 @@ class Searcher:
         self.until = until                        # texts of issues published after this date are never used
         self.replacement_shortlist = replacement_shortlist
         self._scope = {}
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = normalize_device(device) or ("cuda" if torch.cuda.is_available() else "cpu")
+        if self.device.startswith("cuda"):
+            try:
+                torch.empty(1, device=self.device)
+            except Exception as e:
+                raise RuntimeError(
+                    f"CUDA was selected ({self.device}) but PyTorch could not initialize the GPU "
+                    f"(torch {torch.__version__}, CUDA runtime {torch.version.cuda}). "
+                    "Check for a busy GPU and update the NVIDIA driver to a version compatible with "
+                    "the installed PyTorch CUDA build; `torch.cuda.is_available()` alone is not enough."
+                ) from e
         self.db = sqlite3.connect(f"file:{Path(db_path).resolve().as_posix()}?mode=ro&immutable=1", uri=True,
                                   check_same_thread=False)
         self.db.row_factory = sqlite3.Row

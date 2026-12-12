@@ -13,7 +13,7 @@ import pytest
 from agentic import graph
 from agentic.ask.prompts import ASK_PLAN_PROMPT, ASK_REPAIR_PROMPT, CORRECT_PROMPT, GRADE_PROMPT, SYSTEM_ASK
 from agentic.check.clauses import split_clauses
-from agentic.check.prompts import SYSTEM_CHECK_JSON
+from agentic.check.prompts import SYSTEM_CHECK_JSON, SYSTEM_REVISE
 from agentic.draft.prompts import OUTLINE_PROMPT, SYSTEM_DRAFT
 from agentic.pipeline import Pipeline
 from agentic.prompts import GUARD_PROMPT, PLAN_PROMPT, VERIFY_PROMPT
@@ -104,6 +104,9 @@ def scripted(monkeypatch, answers=None):
         if system == SYSTEM_CHECK_JSON:
             seen.append("analyze")
             return answers.get("analyze", "{}")
+        if system == SYSTEM_REVISE:
+            seen.append("revise")
+            return answers.get("revise", "{}")
         if system == SYSTEM_DRAFT:
             step = "repair" if "ISSUES TO FIX" in user else "draft"
             seen.append(step)
@@ -343,6 +346,70 @@ def test_check_clause_by_clause(monkeypatch, rt, doc):
     assert r["lang"] == "ar" and not r["refused"] and r["entry"]["citations"]
     assert "إتاوة رمزية" not in json.dumps(r["steps"], ensure_ascii=False)   # the document is never traced
     assert (doc / "files" / "d01.txt").read_text(encoding="utf-8") == DOC   # the original is untouched
+
+
+# c2 (المادة 1) violates S2 and gets a correction; one clause the law requires is missing (S1); c3 has no source
+FIXES = json.dumps({"summary": "عقد امتياز تجريبي", "recommendations": [], "findings": [
+    {"clause_id": "c2", "clause_text": "يلتزم صاحب الامتياز بإيداع الملف لدى الوزارة الوهمية", "label": "non_compliant",
+     "tags": ["S2"], "requirement": "الطلب يوجه إلى الوكالة", "suggestion": "يودع الملف لدى الوكالة"},
+    {"clause_id": "", "label": "missing", "tags": ["S1"], "requirement": "أجل الإيداع",
+     "suggestion": "يودع الملف في أجل خمسة وأربعين يوما"},
+    {"clause_id": "c3", "clause_text": "مدة الامتياز تسع وتسعون سنة", "label": "to_verify", "tags": [],
+     "explanation": "لا مصدر يحدد المدة"},
+]}, ensure_ascii=False)
+REVISED_OK = json.dumps({"title": "عقد امتياز", "changes": ["المادة 1 معدلة", "المادة 2 مضافة"], "markdown":
+    "# عقد امتياز (نص تجريبي)\n"
+    "المادة 1 : يلتزم صاحب الامتياز بإيداع الملف لدى الوكالة [S2].\n"
+    "المادة 2 : يودع الملف في أجل خمسة وأربعين يوما [S1].\n"
+    "المادة 3 : مدة الامتياز تسع وتسعون سنة.\n"
+    "المادة 4 : يدفع المستفيد إتاوة رمزية [S9].\n"}, ensure_ascii=False)
+
+
+def test_check_writes_one_corrected_version(monkeypatch, rt, doc):
+    seen = scripted(monkeypatch, {"analyze": FIXES, "revise": REVISED_OK})
+    r = run(graph.run_workflow({"id": "d4", "document": "files/d01.txt",
+                                "instruction": "تحقق من مطابقة هذا العقد"}, doc, rt=rt))
+    assert seen[:4] == ["guard", "plan", "analyze", "revise"]
+    rev = r["artifacts"]["revision"]
+    assert rev["refined"] and rev["applied"] == 2 and rev["changes"]
+    assert any("S9" in n for n in rev["notes"])                            # unknown tag removed, not fatal
+    assert "## الوثيقة المصححة المقترحة" in r["answer"] and "لدى الوكالة" in r["answer"]
+    assert "[S9]" not in r["answer"] and r["answer"].index("الوثيقة المصححة") < r["answer"].index("## تنبيه")
+    files = r["artifacts"]["files"]
+    assert len(files) == 1 and files[0]["filename"].startswith("corrected-d4") and Path(files[0]["path"]).is_file()
+    assert (doc / "files" / "d01.txt").read_text(encoding="utf-8") == DOC   # the original is untouched
+
+
+def test_check_rejects_a_version_that_changes_an_uncorrected_article(monkeypatch, rt, doc):
+    bad = json.dumps({"title": "x", "markdown": "المادة 1 : الإيداع لدى الوكالة [S2].\n"
+                      "المادة 2 : مدة الامتياز عشر سنوات.\nالمادة 3 : يدفع المستفيد إتاوة رمزية."}, ensure_ascii=False)
+    scripted(monkeypatch, {"analyze": FIXES, "revise": bad})
+    r = run(graph.run_workflow({"id": "d5", "document": "files/d01.txt", "instruction": "تحقق"}, doc, rt=rt))
+    rev = r["artifacts"]["revision"]
+    assert not rev["refined"] and any("c3" in n for n in rev["notes"])     # c3 (99 years) was altered
+    assert "تعديل مقترح" in r["answer"] and "بنود مقترح إضافتها" in r["answer"]   # the code-combined version
+    assert "تسع وتسعون سنة" in r["answer"] and r["artifacts"]["files"]
+
+
+def test_check_without_violations_makes_no_corrected_version(monkeypatch, rt, doc):
+    seen = scripted(monkeypatch, {"analyze": json.dumps({"summary": "s", "findings": [
+        {"clause_id": "c4", "clause_text": "يدفع المستفيد إتاوة رمزية", "label": "compliant", "tags": ["S1"]}]})})
+    r = run(graph.run_workflow({"id": "d6", "document": "files/d01.txt", "instruction": "تحقق"}, doc, rt=rt))
+    assert "revise" not in seen and "revision" not in r["artifacts"] and "files" not in r["artifacts"]
+    assert any(s["step"] == "revise" and s["status"] == "skipped" for s in r["steps"])
+
+
+def test_combine_puts_every_correction_in_one_document():
+    from agentic.check.revise import combine, preserved
+    from agentic.schemas import Finding
+    clauses, _ = split_clauses(DOC)
+    findings = [Finding.model_validate(f) for f in json.loads(FIXES)["findings"]]
+    text, applied = combine(clauses, findings, "ar")
+    assert applied == 2 and text.index("المادة 1") < text.index("تعديل مقترح") < text.index("المادة 2")
+    assert "بنود مقترح إضافتها" in text and "[S1]" in text and "يتطلب التحقق" in text
+    model_view, _ = combine(clauses, findings, "ar", for_model=True)
+    assert "PROPOSED CORRECTION (c2)" in model_view and "CLAUSES TO ADD" in model_view
+    assert preserved(clauses, findings, text) == ([], [])                   # nothing lost in the combined version
 
 
 def test_check_missing_document_gives_an_error_entry(monkeypatch, rt, doc):

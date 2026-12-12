@@ -26,7 +26,7 @@ class Settings:
     k_retrieve: int = 8                # retrieved before keeping the best n_sources
     annex_chars: int = 3000            # annex text per law (the rest stays behind the page link)
     max_visas: int = 8
-    device: str = ""                   # "" = cuda if available, else cpu (the gateway reads JO_DEVICE too)
+    device: str = ""                   # "" = cuda if available, else cpu; gpu is an alias for cuda
     rerank_max_length: int = 512       # reranker tokens per (query, passage); 1024 is ~25-60% slower, same top hits
     replacement_shortlist: int = 10    # repealed article -> new one: rerank only this many (by stored embeddings)
 
@@ -52,6 +52,7 @@ class Settings:
         for k, v in overrides.items():
             if v is not None:
                 setattr(s, k, _cast(getattr(s, k), v) if isinstance(v, str) else v)
+        s.device = normalize_device(s.device)
         for k in ("db_path", "chroma_path", "out_dir"):
             p = Path(getattr(s, k))
             setattr(s, k, p if p.is_absolute() else ROOT / p)
@@ -70,3 +71,13 @@ def _cast(default, raw):
     if isinstance(default, Path):
         return Path(raw)
     return raw
+
+
+def normalize_device(device: str | None) -> str:
+    """Accept the common `gpu` spelling while PyTorch uses `cuda`."""
+    value = (device or "").strip().lower()
+    if value == "gpu":
+        return "cuda"
+    if value.startswith("gpu:"):
+        return "cuda:" + value.split(":", 1)[1]
+    return value

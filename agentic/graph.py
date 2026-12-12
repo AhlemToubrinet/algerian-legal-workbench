@@ -43,13 +43,15 @@ def new_state(task: dict, base_dir: str | Path = ".", budget: Budget | None = No
     if task.get("lang") in ("ar", "fr"):
         st.lang = task["lang"]
     st.trace = Trace(st.steps)
-    st.budget = budget or Budget.interactive()
+    st.budget = budget or (Budget.no_deadline() if kind == "document" else Budget.interactive())
     return st
 
 
 def _feature(kind: str):
-    from . import ask, check, draft
-    return {"ask": ask.agent, "check": check.agent, "draft": draft.tool_route}[KIND_TO_FEATURE[kind]]
+    # import only the chosen feature's module (draft.tool_route is a submodule, not loaded by `import draft`)
+    import importlib
+    module = {"ask": "ask.agent", "check": "check.agent", "draft": "draft.tool_route"}[KIND_TO_FEATURE[kind]]
+    return importlib.import_module(f"{__package__}.{module}")
 
 
 def error_result(state: WorkflowState, error: BaseException) -> dict:

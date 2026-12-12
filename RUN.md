@@ -143,7 +143,7 @@ Other settings (all optional):
 | `LLM_CACHE` | `.llm_cache/` | where answers are cached |
 | `LLM_CONCURRENCY` | `8` | parallel model calls |
 | `TASK_TIMEOUT` | `240` | seconds per model call |
-| `JO_DEVICE` | auto | `cpu` or `cuda` for the embedding and reranking models |
+| `JO_DEVICE` | auto | `cpu` or `cuda` (`gpu` is also accepted) for the embedding and reranking models |
 
 ### Local model with Ollama
 

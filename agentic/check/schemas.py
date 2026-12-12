@@ -17,3 +17,10 @@ class CheckReport(BaseModel):
     summary: str = ""
     findings: list[Finding] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)
+
+
+class RevisedDocument(BaseModel):
+    """The corrected document ("revise" step, strong model). Defaults: empty (mock mode -> code-combined version)."""
+    title: str = ""
+    markdown: str = ""                                               # the full corrected document
+    changes: list[str] = Field(default_factory=list)                 # one short line per clause changed or added
