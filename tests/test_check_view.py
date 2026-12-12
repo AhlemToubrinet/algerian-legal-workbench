@@ -125,3 +125,30 @@ def test_the_corrected_docx_is_served_from_outputs_documents_only(api, tmp_path)
     assert client.get("/files/missing.docx").status_code == 404
     assert client.get("/files/..%2Fsecret.docx").status_code in (400, 404)
     assert client.get("/files/notes.txt").status_code == 400
+
+
+# ---------------------------------------------------------------- POST /draft
+class FakeDraftPipeline(FakePipeline):
+    def draft_brief(self, brief, instruction, save=True):
+        self.calls.append((brief, instruction))
+        return {"refused": False, "answer": "# Contrat\n## Article 1 · Objet\nLe salarié est engagé [S1].\n## Article 2\nTexte libre.",
+                "citations": [{"tag": "S1", "citation": "Loi n° 90-11 du 1990-04-21, Art. 8", "part_id": "fr-loi-90-11~a8",
+                               "quote": "Art. 8. — …", "page_url": "https://x/F2026001.pdf#page=3"}],
+                "artifacts": {"files": [{"filename": "draft-b1.docx"}]}}
+
+
+def test_draft_returns_articles_with_their_sources(monkeypatch, tmp_path):
+    fake = FakeDraftPipeline(tmp_path, {})
+    monkeypatch.setattr(M, "_pipeline", fake)
+    body = TestClient(M.app).post("/draft", json={"lang": "fr", "request": "Un CDD.",
+                                                  "answers": {"a1": "6", "a2": "none"}}).json()
+    assert fake.calls[0][0] == "Un CDD. Durée du contrat : 6 mois. Pas de période d'essai."
+    a1, a2 = body["articles"][1], body["articles"][2]
+    assert a1["label"] == "Article 1 · Objet" and a1["text"] == "Le salarié est engagé."
+    assert a1["passage_id"] == "fr-loi-90-11~a8" and a1["passage_id"] in body["passages"]
+    assert a2["passage_id"] is None and body["file"] == "draft-b1.docx" and "[S1]" not in body["markdown"]
+
+
+def test_draft_needs_a_request(monkeypatch, tmp_path):
+    monkeypatch.setattr(M, "_pipeline", FakeDraftPipeline(tmp_path, {}))
+    assert TestClient(M.app).post("/draft", json={"lang": "fr", "request": " "}).status_code == 400

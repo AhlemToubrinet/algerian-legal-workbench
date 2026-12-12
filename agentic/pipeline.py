@@ -123,6 +123,10 @@ class Pipeline:
 
     def save(self, result: dict) -> Path:
         self.cfg.out_dir.mkdir(parents=True, exist_ok=True)
-        f = self.cfg.out_dir / f"{datetime.datetime.now():%Y%m%d-%H%M%S-%f}.json"
+        base = f"{datetime.datetime.now():%Y%m%d-%H%M%S-%f}"
+        f, n = self.cfg.out_dir / f"{base}.json", 1
+        while f.exists():                # never overwrite a saved result (coarse clock on Windows)
+            n += 1
+            f = self.cfg.out_dir / f"{base}-{n}.json"
         f.write_text(json.dumps(result, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
         return f

@@ -50,7 +50,11 @@ def output_path(ctx: ToolContext, folder: str, filename: str, ext: str) -> Path:
     root = Path(ctx.out_dir) / safe_filename(folder, "files")
     root.mkdir(parents=True, exist_ok=True)
     stem = safe_filename(Path(filename).stem if filename.lower().endswith(f".{ext}") else filename)
-    p = root / f"{stem}-{datetime.datetime.now():%Y%m%d-%H%M%S-%f}.{ext}"
+    base = f"{stem}-{datetime.datetime.now():%Y%m%d-%H%M%S-%f}"
+    p, n = root / f"{base}.{ext}", 1
+    while p.exists():                    # the Windows clock ticks every ~16 ms: two writes can get the same time
+        n += 1
+        p = root / f"{base}-{n}.{ext}"
     if not _inside(p, Path(ctx.out_dir)):
         raise ToolPathError(f"refused to write outside {ctx.out_dir}")
     return p
