@@ -30,7 +30,7 @@ from .schemas_tool import ClauseParameter, ClausePlan, DocumentPlan, MissingFiel
 
 TAG_RX = re.compile(r"^\[?(S\d+(?:-R)?)\]?$")
 PARAM_RX = re.compile(r"\{(\w+)\}")
-NOT_GIVEN = {"fr": "non précisé dans le brief", "ar": "غير محدد في الطلب"}
+NOT_GIVEN = C.MISSING_REASON           # one wording for the stored reason and the rendered one
 
 
 class DraftPlanError(Exception):

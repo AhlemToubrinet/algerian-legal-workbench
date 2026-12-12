@@ -1,4 +1,6 @@
 """Draft tool route: DocumentPlan -> markdown (render.py). Offline; a tiny fake pool with FICTIONAL citations."""
+from pathlib import Path
+
 from agentic.draft import tool_config as C
 from agentic.draft.plan_tools import add_clause, add_obligation, add_section, create_document, load_library
 from agentic.draft.render import HEADINGS, basis_lines, clause_text, cited_tags, render
@@ -16,6 +18,8 @@ class FakePool:
         "S2": Applicable("repealed", "S2-R", "Art. 2. — texte fictif.", "Décret fictif n° 95-007, Art. 2", True, ""),
         "S2-R": Applicable("in_force", "S2-R", "Art. 2. — texte fictif.", "Décret fictif n° 95-007, Art. 2", False,
                            ""),
+        "S3": Applicable("amended", "S3", "Art. 7. — texte fictif modifié.", "Décret fictif n° 99-003, Art. 7", False,
+                         "amended by Décret fictif n° 05-010"),
     }
 
     def applicable(self, tag):
@@ -104,6 +108,56 @@ def test_unverified_clauses_are_marked_not_rewritten():
     assert md.replace(" " + C.UNVERIFIED_MARK["fr"], "").split(HEADINGS["fr"]["basis"])[0] == \
         plain.split(HEADINGS["fr"]["basis"])[0]
     assert "non confirmée par la source citée" in md
+
+
+def test_missing_reason_follows_the_document_language():
+    """C1: the reason shown for a missing field is always in the document's language, whatever the model wrote."""
+    p = sample("ar")
+    for m in p.missing_fields:
+        m.reason = "not stated in the brief"                              # what the model copied from the prompt
+    md = render(p, FakePool(), "ar", library=LIB)
+    assert C.MISSING_REASON["ar"] in md and "not stated" not in md
+    md_fr = render(sample(), FakePool(), "fr", library=LIB)
+    assert C.MISSING_REASON["fr"] in md_fr
+    root = Path(__file__).resolve().parents[1] / "agentic" / "draft"
+    assert not any("not stated in the brief" in f.read_text(encoding="utf-8") for f in root.glob("*.py"))
+
+
+def test_amended_source_is_flagged():
+    """C2: an amended article keeps its tag (no «-R»: that is only for a repealed one) and gets a visible note,
+    in the clause and in «Fondement juridique»; an article in force gets none."""
+    p = create_document("demande_foncier", "x", "fr")
+    s = add_section(p, "Projet", 1)
+    add_clause(p, s, "fe_mode_octroi", {}, ["S3"], library=LIB)
+    add_clause(p, s, "fe_redevance", {}, ["S1"], library=LIB)
+    amended, in_force = p.clauses()
+    note = "[S3 — article modifié par Décret fictif n° 05-010, vérifier la version applicable]"
+    assert clause_text(amended, p, LIB, FakePool()).endswith(note)
+    assert "modifié" not in clause_text(in_force, p, LIB, FakePool())
+    assert clause_text(amended, p, LIB) == clause_text(amended, p, LIB, None)     # verdict matching: no note
+    basis = basis_lines(p, FakePool())
+    assert basis[0].startswith("1. Décret fictif n° 99-003, Art. 7 [S3]") and "modifié par Décret fictif n° 05-010" in basis[0]
+    assert "modifié" not in basis[1]
+    md = render(p, FakePool(), "fr", library=LIB)
+    assert note in md and "[S3-R]" not in md and "«" not in md
+    ar = create_document("demande_foncier", "x", "ar")
+    add_clause(ar, add_section(ar, "المشروع", 1), "fe_mode_octroi", {}, ["S3"], library=LIB)
+    assert "مادة معدّلة بموجب Décret fictif n° 05-010" in clause_text(ar.clauses()[0], ar, LIB, FakePool())
+
+
+def test_project_description_is_lowercased():
+    """C3: «porte sur Usine de meubles» -> «porte sur usine de meubles»; acronyms and names are left alone."""
+    def projet(value):
+        p = create_document("demande_foncier", "x", "fr")
+        add_clause(p, add_section(p, "Projet", 1), "fe_projet", {"objet_projet": value}, ["S1"], library=LIB)
+        return clause_text(p.clauses()[0], p, LIB)
+    assert "porte sur usine de meubles," in projet("Usine de meubles")
+    assert "porte sur SPA de transformation," in projet("SPA de transformation")
+    p = create_document("demande_foncier", "x", "fr")
+    add_clause(p, add_section(p, "Terrain", 1), "fe_bien_sollicite", {"wilaya": "Blida", "zone": "Rouiba"}, ["S1"],
+               library=LIB)
+    text = clause_text(p.clauses()[0], p, LIB)
+    assert "wilaya de Blida" in text and "Rouiba" in text
 
 
 def test_unsupported_verdicts_map_to_clauses():
