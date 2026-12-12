@@ -88,6 +88,11 @@ def clause_text(clause: ClausePlan, plan: DocumentPlan, library: Mapping | None 
     return text
 
 
+_BARE_NUMBER = re.compile(r"\d[\d\s.,]*")
+_FIRST_WORD = re.compile(r"\s+(\w+)")
+_ELIDE_DE = re.compile(r"\b([dD])e (?=[AEIOUYÀÂÉÈÊÎÏÔÛaeiouyàâéèêîïôû])")
+
+
 def _clause_body(clause: ClausePlan, plan: DocumentPlan, library: Mapping | None = None) -> str:
     lang = plan.language
     if clause.template_id == C.OBLIGATION:
@@ -107,9 +112,16 @@ def _clause_body(clause: ClausePlan, plan: DocumentPlan, library: Mapping | None
         v = str(p.value).strip()
         if name in C.LOWERCASE_FIRST_PARAMS and len(v) > 1 and v[0].isupper() and v[1].islower():
             v = v[0].lower() + v[1:]             # «Usine de meubles» -> «usine de meubles»; «SPA …» left as is
+        if name in C.AREA_PARAMS and _BARE_NUMBER.fullmatch(v):
+            v = f"{v} {C.AREA_UNIT[lang]}"       # «3000» -> «3000 m²»
+        nxt = _FIRST_WORD.match(entry["text"][m.end():])
+        if nxt and v.lower().endswith(" " + nxt.group(1).lower()):
+            v = v[: -len(nxt.group(1))].rstrip()  # «60 emplois» + « emplois» in the template -> one «emplois»
         return v
 
     text = PARAM_RX.sub(fill, entry["text"])
+    if lang == "fr":
+        text = _ELIDE_DE.sub(r"\1'", text)        # «wilaya de Alger» -> «wilaya d'Alger»
     if clause.source_passage_ids and "{cite}" not in entry["text"]:
         text = f"{text} {_tags(clause.source_passage_ids)}"
     # «… {cite}.» with no tags would leave «… .»: tidy the spaces, keep the line breaks

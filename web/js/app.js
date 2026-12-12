@@ -185,6 +185,7 @@ function renderAsk(route, rid) {
         <input name="q" type="text" placeholder="${esc(t.placeholder)}" aria-label="${esc(t.placeholder)}" autocomplete="off">
         <button class="send-btn" type="submit" aria-label="${esc(t.send)}">${icon("send")}</button>
       </form>
+      ${API_MODE === "live" ? `<button class="btn btn--ghost btn--small" id="newChat" type="button" style="margin-top:8px">${esc(HX[lang].newChat)}</button><div id="chatList" style="margin-top:10px"></div>` : ""}
     </section>
     <aside class="card card--flat proof" id="proof"></aside>
   </div>`;
@@ -202,9 +203,67 @@ function renderAsk(route, rid) {
 
   const topic = params.get("t") ? TOPICS.find((x) => x.id === params.get("t")) : null;
   const q = params.get("q");
-  if (topic) runAsk(lang, topic.q[lang], rid);
-  else if (q) runAsk(lang, q, rid);
-  else renderEmptyAsk(lang);
+  replayHistory(lang, rid).then((n) => {
+    if (rid !== state.rid) return;
+    if (topic) runAsk(lang, topic.q[lang], rid);
+    else if (q) runAsk(lang, q, rid);
+    else if (!n) renderEmptyAsk(lang);
+  });
+}
+
+// Chat history (live mode): the earlier turns of this conversation, as the backend kept them.
+const HX = {
+  fr: { newChat: "Nouvelle conversation", earlier: "Plus tôt dans cette conversation", noSource: "Pas de source trouvée.",
+        docx: "Télécharger le .docx", recent: "Conversations récentes", untitled: "Sans titre",
+        revise: "Demander une modification", revisePh: "Ex. : ajoute une clause de confidentialité ; la durée est de 12 mois…",
+        reviseBtn: "Modifier le document", revising: "Sanad modifie…", applied: "Modifications demandées",
+        noArticles: "Aucun article n'a pu être rédigé pour cette demande." },
+  ar: { newChat: "محادثة جديدة", earlier: "في وقت سابق من هذه المحادثة", noSource: "لم يُعثر على مصدر.",
+        docx: "تنزيل ملف ‎.docx", recent: "المحادثات الأخيرة", untitled: "بدون عنوان",
+        revise: "طلب تعديل", revisePh: "مثال: أضف بند السرية؛ مدة العقد 12 شهرا…",
+        reviseBtn: "تعديل الوثيقة", revising: "سند يعدّل…", applied: "التعديلات المطلوبة",
+        noArticles: "تعذّر تحرير أي مادة لهذا الطلب." },
+};
+async function renderChatList(lang) {
+  const box = document.getElementById("chatList");
+  if (!box) return;
+  let list = [];
+  try {
+    list = (await API.historyList()).filter((c) => c.kind === "ask" && c.turns > 0);
+  } catch {
+    return;
+  }
+  if (!list.length) return (box.innerHTML = "");
+  const cur = API.conversationId("ask");
+  box.innerHTML = `<span class="caption">${esc(HX[lang].recent)}</span>` + list.slice(0, 12).map((c) =>
+    `<button class="chip${c.conversation_id === cur ? " chip--ref" : ""}" type="button" data-conv="${esc(c.conversation_id)}"
+      style="display:block;margin-top:6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.title || HX[lang].untitled)}</button>`).join("");
+}
+
+async function replayHistory(lang, rid) {
+  if (API_MODE !== "live" || !state.thread) return 0;
+  renderChatList(lang);
+  let h;
+  try {
+    h = await API.history(API.conversationId("ask"));
+  } catch {
+    return 0;
+  }
+  const turns = (h && h.turns) || [];
+  if (rid !== state.rid || !turns.length) return 0;
+  state.thread.append(el(`<p class="caption" style="text-align:center">${esc(HX[lang].earlier)}</p>`));
+  for (const turn of turns) {
+    if (turn.role === "user") {
+      state.thread.append(el(`<div class="bubble-user">${esc(turn.text)}</div>`));
+    } else {
+      const details = (turn.details || []).map((d) => `<p class="muted" style="margin:4px 0 0">• ${esc(d)}</p>`).join("");
+      state.thread.append(
+        el(`<div class="msg"><div class="msg-avatar">${mascotHTML(turn.refused ? "sorry" : "found")}</div>
+          <div class="card card--flat answer-card"><p class="answer-summary">${esc(turn.refused ? HX[lang].noSource : turn.text)}</p>${details}</div></div>`)
+      );
+    }
+  }
+  return turns.length;
 }
 
 function renderEmptyAsk(lang) {
@@ -829,7 +888,8 @@ const STEP_STATES = {
 
 function renderDraft(lang) {
   const D = T[lang].draft;
-  state.draft = { a1: null, a2: null, stage: "request", request: "", articles: [] };
+  state.draft = { a1: null, a2: null, stage: "request", request: "", articles: [], passages: {}, draftId: null, revisions: [] };
+  if (API_MODE === "live") API.newConversation("draft");
   $("#app").innerHTML = `
   <section class="page-enter">
     <nav class="stepper" id="stepper" aria-label="Étapes"></nav>
@@ -842,6 +902,7 @@ function renderDraft(lang) {
         <div id="draftTip"></div>
         <div class="preview-foot">
           <span class="caption" id="draftDone"></span>
+          <a class="btn btn--primary btn--small" id="dlDocx" href="#" download hidden>${icon("download")} ${esc(HX[lang].docx)}</a>
           <button class="btn btn--small" id="dlDraft" type="button" disabled>${icon("download")} ${esc(D.downloadPdf)}</button>
         </div>
       </aside>
@@ -936,19 +997,17 @@ function articleShell(lang, a, body) {
     <div class="article">
       <span class="clause-label">${esc(a.label)}</span>
       <p>${body}</p>
-      ${a.passage_id ? `<button class="chip chip--ref" type="button" data-open="${esc(a.passage_id)}">${icon("bookmark")} ${esc(a.ref ? a.ref : T[lang].ask.ref)}</button>` : ""}
+      <button class="chip chip--ref" type="button" data-open="${esc(a.passage_id)}">${icon("bookmark")} ${esc(T[lang].ask.ref)} · ${esc(a.ref)}</button>
     </div>`;
 }
 
 // Preview: the draft is requested again every time an answer changes.
 async function renderPreview(lang) {
   const s = state.draft;
-  if (API_MODE === "live") {            // live: the agent runs once, on «Rédiger»; no preview call on every answer
-    $("#articles").innerHTML = `<p class="muted" style="margin:0">${esc(T[lang].draft.emptyPreview)}</p>`;
-    return;
-  }
   const { articles } = await API.draft(lang, s.request, { a1: s.a1, a2: s.a2 });
   if (state.draft !== s) return;
+  applyDraft(s, res);
+  const articles = s.articles;
   s.articles = articles;
   $("#articles").innerHTML = articles.map((a) => articleShell(lang, a, fillHTML(a.text))).join("");
 }
@@ -963,22 +1022,8 @@ async function writeDraft(rid) {
   $("#draftTip").innerHTML = "";
   $("#draftDone").textContent = "";
 
-  $("#articles").innerHTML = `<div class="progress progress--busy"><span></span></div><p class="caption">${esc(D.waitLive)}</p>`;
-  let res;
-  try {
-    res = await API.draft(lang, s.request || D.brief, { a1: s.a1, a2: s.a2 });
-  } catch {
-    res = { refused: true, message: T[lang].ask.error };
-  }
+  const { articles } = await API.draft(lang, s.request, { a1: s.a1, a2: s.a2 });
   if (rid !== state.rid) return;
-  if (res.refused || !res.articles?.length) {
-    s.stage = "questions";
-    drawQuestions(lang);
-    renderStepper(lang);
-    $("#articles").innerHTML = `<p class="muted" style="margin:0">${esc(res.message || T[lang].ask.error)}</p>`;
-    return;
-  }
-  const articles = res.articles;
   s.articles = articles;
   s.passages = res.passages || {};
   s.file = res.file || null;
@@ -996,11 +1041,6 @@ async function writeDraft(rid) {
   $("#draftTip").innerHTML = `<div class="tip">${esc(D.tip)}</div>`;
   $("#draftDone").textContent = D.done;
   $("#dlDraft").disabled = false;
-  const docx = s.file && API.fileURL ? API.fileURL(s.file) : null;
-  if (docx && !$("#dlDocx")) {
-    $("#dlDraft").insertAdjacentHTML("beforebegin",
-      `<a class="btn btn--small btn--primary" id="dlDocx" href="${esc(docx)}" download>${icon("download")} Word (.docx)</a>`);
-  }
 }
 
 function downloadDraft() {
@@ -1099,8 +1139,17 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (checkClick(e)) return;
+  const conv = e.target.closest("[data-conv]");
+  if (conv) {
+    API.useConversation("ask", conv.dataset.conv);
+    return render();
+  }
+  if (e.target.closest("#newChat")) {
+    API.newConversation("ask");
+    return render();
+  }
   const open = e.target.closest("[data-open]");
-  if (open) return openPassage(lang, open.dataset.open, undefined, state.draft?.passages?.[open.dataset.open]);
+  if (open) return openPassage(lang, open.dataset.open);
 
   const opt = e.target.closest("[data-q]");
   if (opt) {

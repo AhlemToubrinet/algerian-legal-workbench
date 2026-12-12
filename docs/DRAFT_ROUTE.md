@@ -636,3 +636,31 @@ or `status=kept` and the reason; each attempt is also listed in `artifacts["revi
 Wired in `agentic/graph.py`: a tool-route draft's result carries a `draft_id` (the last `DRAFT_MEMORY` = 32 drafts are kept in memory); `revise_workflow(draft_id, instruction)`, or a task `{"follow_up_of": draft_id, "instruction": ...}` through `run_workflow`, revises it with a new budget and its own trace. An unknown or expired id gives an error entry. Prose drafts get no `draft_id`. The `/draft` API endpoint is still not implemented (501). Tests: `tests/test_draft_followup.py`.
 Tests: `tests/test_draft_end_to_end.py`, the 7 tests from `test_plan_to_out_round_trips` to
 `test_revise_prompt_carries_plan_and_instruction`.
+
+## 15. Diagnosis of the sources_only fallback (2026-12-12)
+
+**Symptom.** Every brief routed to the tool route (`doc_type=demande_foncier`: t1_replay, t2_arabic, t3_vague,
+t7_berber in `tests/run_verification.py`) ended with routes `["tool", "sources_only"]`: no draft, only the list of
+closest texts. Score 1/10 (MODEL=gemini) and 2/10 (MODEL=hosted).
+
+**Two causes, found from the trace of each task.**
+
+1. *No model key* (the MODEL=gemini run): `draft.plan` had `fallback_reason: ProviderError: set GEMINI_API_KEY`.
+   Every model call failed. Fixed by the key in `.env` (not in the repository).
+2. *The time budget* (the MODEL=hosted run, key present): the trace read
+   `draft.plan:ok … plan builder returned no plan; 0s left < 90s for the prose route`. A draft ran on the
+   interactive budget (`AGENT_TIME_BUDGET`, 55 s, sized for Ask). On the HPC CPU one search takes 10-25 s; the tool
+   route ran up to 7 of them (`MAX_RESEARCH_QUERIES`), so retrieval spent the whole budget (61.6 s measured) and
+   `draft.plan` started with no time left. `write_structured` returned None, and with 0 s left the route could not
+   restart in prose: sources_only.
+
+**Fix (Draft files only).** A draft has no time limit by default, as Check: `tool_route.draft_budget()` replaces
+the interactive budget with `Budget.no_deadline()` at the start of `run()` and `revise()`
+(`tool_config.DRAFT_TIME_BUDGET_S = None`; `DRAFT_TIME_BUDGET=<seconds>` sets one again). When a limit is set,
+`query_limit()` cuts the number of searches so that `PLAN_RESERVE_S` (draft.plan cap + verify + 10 s) stays for
+the plan (`DRAFT_SECONDS_PER_QUERY`, 15 s on the CPU). With no limit the draft.plan / draft.revise model calls have no cap either (`plan_cap()`, one day); the guard,
+query-plan and verify calls keep the shared caps of `agentic/shared` (10-15 s, another owner's code).
+Tests: `tests/test_draft_budget.py`.
+
+**Consequence.** On the CPU a tool-route draft takes about 2-3 minutes (7 searches + plan + verify); the interface
+waits for it (the draft page shows its progress). On a GPU the searches take ~2 s each.
