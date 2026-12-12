@@ -21,7 +21,7 @@ RULES
    restates what the cited source says, and at least one source tag. Use this rarely (at most
    {C.MAX_FREE_TEXT_OBLIGATIONS} in the document).
 3. Parameters: give a value ONLY when the brief states it. Otherwise set "missing": true, "value": null and a short
-   "missing_reason" (e.g. "not stated in the brief"). Never invent a name, number, amount, date, area, duration or
+   "missing_reason". Never invent a name, number, amount, date, area, duration or
    reference. There is no score for guessing; a missing value is a correct answer.
 4. Every template marked "requires_source": true must list at least one tag in "source_tags", chosen from the
    SOURCES, whose text actually supports that clause. Use the «Sx-R» tag when a source says it was repealed and
@@ -40,7 +40,35 @@ OUTPUT: only a JSON object, exactly:
   "assumptions": ["..."]}}
 """
 
+PLAN_SCHEMA = """{"title": "...",
+  "sections": [{"title": "...", "clauses": [
+      {"template_id": "...", "parameters": [{"name": "...", "value": "..." | null, "missing": false | true,
+        "missing_reason": "..."}], "source_tags": ["S1"], "text": ""}]}],
+  "assumptions": ["..."]}"""
+
+REVISE_PLAN = f"""You are revising an existing legal document plan for an Algerian legal workbench (Journal Officiel
+2020-2026). The plan you receive is the CURRENT version. The user's follow-up instruction comes with it, together
+with the CLAUSE LIBRARY and the numbered SOURCES [S1], [S2]… the plan was built from.
+You do NOT write the document. Code fills fixed clause templates with the parameters and renders the text.
+
+RULES:
+1. Return the ENTIRE updated plan, not a diff. Same schema as the input plan.
+2. Change ONLY the sections, clauses, or parameters the instruction requires.
+3. Do NOT touch any clause not mentioned in the instruction.
+4. If the instruction removes a clause, remove it from the plan.
+5. If the instruction adds a clause, use a template from the CLAUSE LIBRARY or template_id "{C.OBLIGATION}" (a
+   short "text" restating the cited source) with a source tag from SOURCES. Never cite a tag not in SOURCES.
+6. If a parameter value changes, update it and set "missing": false. Never invent a value the instruction or the
+   brief does not give.
+7. Preserve every existing source_tag and section order unless the instruction explicitly reorders.
+8. If the instruction is ambiguous, list the ambiguity in "assumptions" and do NOT change anything else.
+
+OUTPUT: only a JSON object, exactly (PlanOut):
+{PLAN_SCHEMA}
+"""
+
 INSTRUCTION_LABEL = {"fr": "INSTRUCTION", "ar": "التعليمة"}
+CURRENT_PLAN_LABEL = {"fr": "CURRENT PLAN", "ar": "الخطة الحالية"}
 BRIEF_LABEL = {"fr": "BRIEF DU CLIENT", "ar": "معطيات الموكل"}
 LIBRARY_LABEL = {"fr": "CLAUSE LIBRARY", "ar": "مكتبة البنود"}
 SOURCES_LABEL = {"fr": "SOURCES", "ar": "المصادر"}
@@ -62,3 +90,15 @@ def draft_plan_prompt(instruction: str, brief: str, templates: list[dict], sourc
             f"{BRIEF_LABEL[lang]}:\n{(brief or '').strip()[:max_brief]}\n\n"
             f"{LIBRARY_LABEL[lang]} (doc type, language {lang}):\n{library_block(templates)}\n\n"
             f"{SOURCES_LABEL[lang]}:{sources_block}\n")
+
+
+def revise_plan_prompt(current_plan_json: str, instruction: str, templates: list[dict], sources_block: str,
+                       lang: str, max_instruction: int = 4000) -> str:
+    """The user message of the "draft.revise" step: the current plan (PlanOut JSON), the follow-up instruction,
+    and the same library and sources the plan was built from."""
+    lang = lang if lang in ("ar", "fr") else "fr"
+    return (f"{CURRENT_PLAN_LABEL[lang]}:\n{current_plan_json}\n\n"
+            f"{INSTRUCTION_LABEL[lang]}:\n{(instruction or '').strip()[:max_instruction]}\n\n"
+            f"{LIBRARY_LABEL[lang]} (doc type, language {lang}):\n{library_block(templates)}\n\n"
+            f"{SOURCES_LABEL[lang]}:{sources_block}\n\n"
+            "Return the updated plan matching PlanOut exactly.\n")

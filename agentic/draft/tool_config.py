@@ -29,6 +29,8 @@ MAX_TEMPLATE_ID_LENGTH = 64
 MAX_RESEARCH_QUERIES = 7
 MAX_POOL_SOURCES = 10          # sources given to the plan builder (shared research(max_new=...))
 VERIFY_MIN_S = 8.0             # the semantic part of verify runs only when this much time is left
+DRAFT_PLAN_CAP_S = 40.0        # own cap for "draft.plan"; without it the step inherits the shared "plan" cap (15 s)
+PROSE_FALLBACK_MIN_S = 90.0    # a full prose run (guard, plan, 4-7 CPU searches, writing); below it, no restart
 
 CLAUSES_PATH = Path(__file__).with_name("clauses.json")
 OBLIGATION = "obligation"      # the free-text pseudo-template (add_obligation); not in clauses.json
@@ -59,6 +61,8 @@ REQUEST_KEYWORDS = ["demande", "sollicit", "octroi", "requete", "طلب", "من�
 
 # ---------------------------------------------------------------- rendering
 MISSING_MARK = {"fr": "[À COMPLÉTER : {field}]", "ar": "[يُستكمل: {field}]"}
+MISSING_REASON = {"fr": "non mentionné dans le brief", "ar": "غير مذكور في الملخص"}   # always in the document's language
+LOWERCASE_FIRST_PARAMS = {"objet_projet"}   # common-noun descriptions inserted mid-sentence; names are never touched
 UNVERIFIED_MARK = {"fr": "[À VÉRIFIER]", "ar": "[يُتحقق منه]"}
 SIGNATURE_TEMPLATE = {"demande_foncier": "lt_signature", "contrat_travail": "ct_signatures"}
 SIGNATURE_TITLE = {"fr": "Signature", "ar": "التوقيع"}

@@ -15,7 +15,7 @@ from agentic import graph
 from agentic.budget import Budget
 from agentic.draft import tool_route
 from agentic.draft.prompts import OUTLINE_PROMPT, SYSTEM_DRAFT
-from agentic.draft.prompts_tool import DRAFT_PLAN
+from agentic.draft.prompts_tool import DRAFT_PLAN, REVISE_PLAN, revise_plan_prompt
 from agentic.prompts import GUARD_PROMPT, PLAN_PROMPT, VERIFY_PROMPT
 from agentic.runtime import Runtime
 from fixtures.legal_sources import RetrievingBuilder
@@ -75,7 +75,7 @@ def rt(tmp_path):
     return Runtime(settings=Settings(out_dir=tmp_path / "out"), context=RetrievingBuilder())
 
 
-def scripted(monkeypatch, plan=None, verify=None):
+def scripted(monkeypatch, plan=None, verify=None, revised=None):
     """A fake provider answering by system prompt; returns the steps it saw."""
     seen = []
 
@@ -91,6 +91,10 @@ def scripted(monkeypatch, plan=None, verify=None):
         if system == DRAFT_PLAN:
             seen.append("draft.plan")
             return json.dumps(plan if plan is not None else PLAN_B01, ensure_ascii=False)
+        if system == REVISE_PLAN:
+            seen.append("draft.revise")
+            assert "CURRENT PLAN" in user and "INSTRUCTION" in user and "SOURCES" in user
+            return json.dumps(revised, ensure_ascii=False)
         if system == VERIFY_PROMPT:
             seen.append("verify")
             return verify or '{"verdicts": [{"claim": "1", "verdict": "supported"}]}'
@@ -113,8 +117,8 @@ def run(c):
     return asyncio.run(c)
 
 
-def solve(task, rt, use_llm=True):
-    state = graph.new_state(task, ".", Budget.batch_task())
+def solve(task, rt, use_llm=True, budget=None):
+    state = graph.new_state(task, ".", budget or Budget.batch_task())
     return run(tool_route.run(state, rt, use_llm=use_llm))
 
 
@@ -212,6 +216,34 @@ def test_without_llm_the_prose_route_answers(monkeypatch, rt):
     assert routes(r) == [("prose_fallback", "use_llm=False")] and "files" not in r["artifacts"]
 
 
+def test_draft_plan_has_its_own_cap(monkeypatch, rt):
+    """A1: "draft.plan" must not inherit the shared 15 s "plan" cap (CAPS looks at the last word of the step)."""
+    scripted(monkeypatch)
+    caps, real = [], tool_route.write_structured
+
+    async def spy(step, *a, **kw):
+        caps.append((step, kw.get("cap")))
+        return await real(step, *a, **kw)
+
+    monkeypatch.setattr(tool_route, "write_structured", spy)
+    r = solve(B01, rt)
+    assert caps == [("draft.plan", tool_route.C.DRAFT_PLAN_CAP_S)] and tool_route.C.DRAFT_PLAN_CAP_S == 40.0
+    assert routes(r) == [("tool", "doc_type=demande_foncier")]
+
+
+def test_late_fallback_without_time_answers_from_the_pool(monkeypatch, rt):
+    """A2: a fallback after research with less than PROSE_FALLBACK_MIN_S left does not restart the prose route."""
+    bad = {"title": "x", "sections": [{"title": "Demande", "clauses": [clause("invented_clause", [], ["S1"])]}]}
+    seen = scripted(monkeypatch, plan=bad)
+    r = solve(B01, rt, budget=Budget(60.0))                               # 60 s < 90 s: no time for prose
+    rs = routes(r)
+    assert rs[0] == ("tool", "doc_type=demande_foncier") and rs[1][0] == "sources_only"
+    assert rs[1][1].startswith("TemplateNotFound") and "for the prose route" in rs[1][1]
+    assert "outline" not in seen and "draft" not in seen                  # agent.run was not started
+    assert r["artifacts"]["draft_route"]["route"] == "sources_only"
+    assert r["answer"].strip() and "files" not in r["artifacts"]
+
+
 def test_mock_mode_gives_an_empty_plan_and_falls_back(monkeypatch, rt):
     monkeypatch.setenv("MODEL", "mock")
     r = solve(B01, rt)
@@ -219,3 +251,91 @@ def test_mock_mode_gives_an_empty_plan_and_falls_back(monkeypatch, rt):
     assert rs[0][0] == "tool" and rs[-1] == ("prose_fallback", "plan builder returned no plan")
     assert set(r["entry"]) == ENTRY_KEYS
     json.dumps(r["entry"], ensure_ascii=False)
+
+
+# ---------------------------------------------------------------- follow-up revision (draft.revise)
+def first_draft(monkeypatch, rt, revised):
+    """b01 through the tool route, keeping the state for the follow-up."""
+    seen = scripted(monkeypatch, revised=revised)
+    state = graph.new_state(B01, ".", Budget.batch_task())
+    r = run(tool_route.run(state, rt))
+    assert routes(r) == [("tool", "doc_type=demande_foncier")]
+    return state, r, seen
+
+
+def revised_plan(**changes):
+    plan = json.loads(json.dumps(PLAN_B01, ensure_ascii=False))
+    for fn in changes.values():
+        fn(plan)
+    return plan
+
+
+def test_plan_to_out_round_trips(monkeypatch, rt):
+    state, r, _ = first_draft(monkeypatch, rt, None)
+    out = tool_route.plan_to_out(r["artifacts"]["document_plan"])
+    again = tool_route.execute_plan(out, "demande_foncier", "fr", state.pool)
+    assert again.to_dict()["sections"] == r["artifacts"]["document_plan"]["sections"]
+
+
+def test_revision_changes_only_what_is_asked(monkeypatch, rt):
+    def area(plan):                                # the instruction's change
+        plan["sections"][4]["clauses"][0]["parameters"][0]["value"] = "8 000 m²"
+
+    def drop_tag(plan):                            # a model slip on a clause it was told not to touch
+        plan["sections"][5]["clauses"][0]["source_tags"] = []
+    state, r, seen = first_draft(monkeypatch, rt, revised_plan(a=area, b=drop_tag))
+    r2 = run(tool_route.revise(state, rt, "La superficie demandée est de 8 000 m²."))
+    assert seen.count("draft.revise") == 1 and seen.count("draft.plan") == 1        # no new plan, no research
+    md = r2["final_markdown"]
+    assert "8 000 m²" in md and "5 000 m²" not in md
+    rev = state.artifacts["revisions"][-1]
+    assert rev["status"] == "applied" and rev["changed"] == ["fe_bien_sollicite"]
+    assert rev["added"] == [] and rev["removed"] == [] and rev["tags_restored"] == 1
+    plan = r2["artifacts"]["document_plan"]
+    assert plan["sections"][5]["clauses"][0]["source_passage_ids"] == ["S1"]        # rule 7, enforced by code
+    assert len(r2["artifacts"]["files"]) == 2                                        # a new .docx
+
+
+def test_revision_that_breaks_the_plan_keeps_the_draft(monkeypatch, rt):
+    def invent(plan):
+        plan["sections"][2]["clauses"].append(clause("clause_inventee", [], ["S1"]))
+    state, r, _ = first_draft(monkeypatch, rt, revised_plan(a=invent))
+    r2 = run(tool_route.revise(state, rt, "Ajoutez une clause de confidentialité."))
+    rev = state.artifacts["revisions"][-1]
+    assert rev["status"] == "kept" and rev["reason"].startswith("TemplateNotFound")
+    assert r2["entry"]["answer"] == r["entry"]["answer"] and routes(r2) == routes(r)  # same draft, no prose restart
+
+
+def test_ambiguous_instruction_changes_nothing(monkeypatch, rt):
+    def ask(plan):
+        plan["assumptions"].append("Instruction ambiguë : « modifiez le terrain » ne précise pas quoi changer.")
+    state, r, _ = first_draft(monkeypatch, rt, revised_plan(a=ask))
+    run(tool_route.revise(state, rt, "Modifiez le terrain."))
+    rev = state.artifacts["revisions"][-1]
+    assert rev["status"] == "kept" and rev["reason"] == "no change"
+    assert rev["new_assumptions"] == ["Instruction ambiguë : « modifiez le terrain » ne précise pas quoi changer."]
+
+
+def test_value_given_is_never_missing():
+    old = tool_route.plan_to_out({"title": "t", "sections": [{"title": "s", "clauses": [
+        {"template_id": "fe_projet", "source_passage_ids": ["S1"], "parameters": [
+            {"name": "montant_investissement", "value": None, "missing": True, "missing_reason": "x"}]}]}]})
+    new = old.model_copy(deep=True)
+    p = new.sections[0].clauses[0].parameters[0]
+    p.value, p.missing = "50 000 000 DA", True                                       # the model forgot missing=False
+    new, diff = tool_route.enforce_revision(old, new)
+    assert (p.missing, p.missing_reason) == (False, "") and diff["changed"] == ["fe_projet"]
+
+
+def test_revise_needs_a_finished_draft(rt):
+    state = graph.new_state(B01, ".", Budget.batch_task())
+    with pytest.raises(ValueError):
+        run(tool_route.revise(state, rt, "x"))
+
+
+def test_revise_prompt_carries_plan_and_instruction():
+    msg = revise_plan_prompt('{"title": "T"}', "Supprimez la clause de redevance.", [], "\n[S1] texte", "fr")
+    assert '{"title": "T"}' in msg and "Supprimez la clause de redevance." in msg and "[S1] texte" in msg
+    for rule in ("ENTIRE updated plan", "Do NOT touch any clause", "set \"missing\": false",
+                 "Preserve every existing source_tag", "ambiguous"):
+        assert rule in REVISE_PLAN

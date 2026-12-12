@@ -47,6 +47,16 @@ def test_grounded_templates_have_queries_and_refs_and_gaps_are_marked():
     assert "contrat_travail" not in C.TOOL_DOC_TYPES and "contrat_travail" in C.UNGROUNDED_DOC_TYPES
 
 
+def test_fe_enregistrement_cites_art_12():
+    """B1: registration on the investor platform is Loi 23-17 art. 12 (the sole filing route), in both languages;
+    art. 13 (processing of registered requests) is a different obligation."""
+    fr, ar = LIB[("fe_enregistrement", "fr")], LIB[("fe_enregistrement", "ar")]
+    assert "23-17" in fr["expected_refs"][0] and "Art. 12" in fr["expected_refs"][0]
+    assert "23-17" in ar["expected_refs"][0] and "المادة 12" in ar["expected_refs"][0]
+    assert not any("13" in r for r in fr["expected_refs"] + ar["expected_refs"])
+    assert "12" in fr["grounding_queries"][0] and "12" in ar["grounding_queries"][0]
+
+
 def test_templates_for_filters_by_type_and_language():
     fr = templates_for("demande_foncier", "fr", LIB)
     assert fr and all(e["lang"] == "fr" and "demande_foncier" in e["doc_types"] for e in fr)

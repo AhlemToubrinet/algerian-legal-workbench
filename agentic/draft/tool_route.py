@@ -7,14 +7,19 @@
           -> render (code) -> verify (shared) -> [À VÉRIFIER] on unsupported clauses (code, no LLM repair)
           -> critic (stub; skipped while not implemented) -> finalize (shared) -> make_docx (agent.py)
 
-Same contract as agent.run: run(state, rt, *, use_llm=True) -> dict, so graph._feature can point "draft" here
-once the owners approve it (graph.py is NOT changed by this route). Every decision is a trace step:
-draft_route {route: tool | prose_fallback | refused, reason}; a fallback after the decision adds a second one.
+Same contract as agent.run: run(state, rt, *, use_llm=True) -> dict; graph._feature points "draft" here. Every
+decision is a trace step: draft_route {route: tool | prose_fallback | sources_only | refused, reason}; a fallback
+after the decision adds a second one (sources_only when too little time is left to restart the prose route).
+
+Follow-up: revise(state, rt, instruction) takes the state of a finished draft, asks the model ("draft.revise",
+REVISE_PLAN) for the whole updated plan, re-runs the same tools on the same pool and re-renders; on any failure the
+current draft is kept (trace: draft_revise status=applied | kept).
 
 This module composes the shared agents; it does not retrieve, verify or check consistency by itself.
 """
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from typing import Iterable
@@ -29,9 +34,9 @@ from . import agent
 from . import tool_config as C
 from .plan_tools import (DraftPlanError, add_clause, add_obligation, add_section, create_document, finalize as
                          finalize_plan, grounded_tags, load_library, templates_for)
-from .prompts_tool import DRAFT_PLAN, draft_plan_prompt
+from .prompts_tool import DRAFT_PLAN, REVISE_PLAN, draft_plan_prompt, revise_plan_prompt
 from .render import clause_texts, render
-from .schemas_tool import ClauseParameter, DocumentPlan, PlanOut
+from .schemas_tool import ClauseParameter, DocumentPlan, PlanClause, PlanOut, PlanParam, PlanSection
 
 _TAG = re.compile(r"\[S\d+(?:-R)?\]")
 _MARKS = re.compile(r"[ً-ْٰـ]")          # Arabic diacritics and tatweel
@@ -108,8 +113,16 @@ def _route(trace, route: str, reason: str) -> None:
         pass
 
 
-async def _fallback(state: WorkflowState, rt: Runtime, reason: str, use_llm: bool) -> dict:
-    """The prose route (agent.run, unchanged), with the reason in the trace. agent.run runs its own guard."""
+async def _fallback(state: WorkflowState, rt: Runtime, reason: str, use_llm: bool, *, late: bool = False) -> dict:
+    """The prose route (agent.run, unchanged), with the reason in the trace. agent.run runs its own guard, plan and
+    research (it takes no pool). A late fallback (after research) with less than PROSE_FALLBACK_MIN_S left does not
+    restart it: the answer is the closest sources already found, quoted (route sources_only)."""
+    if late and state.sources and not state.budget.can_afford(C.PROSE_FALLBACK_MIN_S):
+        why = (f"{reason}; {state.budget.remaining():.0f}s left < {C.PROSE_FALLBACK_MIN_S:.0f}s "
+               "for the prose route")
+        _route(state.trace, "sources_only", why)
+        state.artifacts["draft_route"] = {"route": "sources_only", "reason": why}
+        return await finalize(state, rt, Written())
     _route(state.trace, "prose_fallback", reason)
     state.artifacts["draft_route"] = {"route": "prose_fallback", "reason": reason}
     return await agent.run(state, rt, use_llm=use_llm)
@@ -147,8 +160,7 @@ def _params(clause, entry: dict, lang: str) -> list[ClauseParameter]:
             continue
         value = None if p.value is None else str(p.value).strip()
         if p.missing or not value:
-            out.append(ClauseParameter(p.name, None, True, p.missing_reason.strip() or
-                                       ("non précisé dans le brief" if lang == "fr" else "غير محدد في الطلب")))
+            out.append(ClauseParameter(p.name, None, True, p.missing_reason.strip() or C.MISSING_REASON[lang]))
         else:
             out.append(ClauseParameter(p.name, value))
     return out
@@ -266,14 +278,15 @@ async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dic
         llm.take("draft.plan")
         out = await write_structured("draft.plan", DRAFT_PLAN,
                                      draft_plan_prompt(instruction, brief, templates, state.pool.prompt_block(),
-                                                       state.lang), PlanOut, budget=b, trace=t)
+                                                       state.lang), PlanOut, budget=b, trace=t,
+                                     cap=C.DRAFT_PLAN_CAP_S)
         if out is None or not out.sections:
-            return await _fallback(state, rt, "plan builder returned no plan", use_llm)
+            return await _fallback(state, rt, "plan builder returned no plan", use_llm, late=True)
         plan = execute_plan(out, doc_type, state.lang, state.pool, library)
     except DraftPlanError as e:
-        return await _fallback(state, rt, f"{type(e).__name__}: {e}", use_llm)
+        return await _fallback(state, rt, f"{type(e).__name__}: {e}", use_llm, late=True)
     except Exception as e:                    # never lose the draft: any other failure goes to the prose route
-        return await _fallback(state, rt, f"error in tool route: {type(e).__name__}: {e}", use_llm)
+        return await _fallback(state, rt, f"error in tool route: {type(e).__name__}: {e}", use_llm, late=True)
 
     t.event("draft_tools", tool_calls=plan.tool_calls, sections=len(plan.sections), clauses=len(plan.clauses()),
             missing=len(plan.missing_fields), llm_calls=llm.calls)
@@ -281,8 +294,14 @@ async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dic
         t.event("grounding", template_id=g["template_id"], grounding=g["grounding"], reason=g["reason"])
     problems = validate_plan(plan, state.pool, library)
     if problems:
-        return await _fallback(state, rt, "invalid plan: " + "; ".join(problems), use_llm)
+        return await _fallback(state, rt, "invalid plan: " + "; ".join(problems), use_llm, late=True)
+    return await _finish(state, rt, plan, library, llm)
 
+
+async def _finish(state: WorkflowState, rt: Runtime, plan: DocumentPlan, library: dict, llm: LLMCounter) -> dict:
+    """A usable plan -> render -> verify -> [À VÉRIFIER] marks -> critic -> finalize -> .docx (shared by run and
+    revise)."""
+    b, t, brief = state.budget, state.trace, state.material or ""
     state.artifacts["outline"] = {"title": plan.title, "sections": [            # make_docx (agent.py) reads the title
         {"id": s.id, "title": s.title, "content": ""} for s in plan.sections]}
     rendered = render(plan, state.pool, state.lang, library=library)
@@ -301,3 +320,117 @@ async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dic
         await agent.make_docx(state, rt, result["final_markdown"])
         result["artifacts"] = state.artifacts
     return result
+
+
+# ---------------------------------------------------------------- follow-up: revise a finished draft
+def plan_to_out(plan: dict) -> PlanOut:
+    """A DocumentPlan (as to_dict) back in the plan builder's schema, so the model revises what it wrote."""
+    sections = []
+    for s in plan.get("sections", []):
+        clauses = []
+        for c in s.get("clauses", []):
+            params, tags = c.get("parameters", []), list(c.get("source_passage_ids", []))
+            if c.get("template_id") == C.OBLIGATION:
+                text = next((p.get("value") or "" for p in params if p.get("name") == "text"), "")
+                clauses.append(PlanClause(template_id=C.OBLIGATION, source_tags=tags, text=text))
+            else:
+                clauses.append(PlanClause(template_id=c.get("template_id", ""), source_tags=tags, parameters=[
+                    PlanParam(name=p["name"], value=p.get("value"), missing=bool(p.get("missing")),
+                              missing_reason=p.get("missing_reason", "")) for p in params]))
+        sections.append(PlanSection(title=s.get("title", ""), clauses=clauses))
+    return PlanOut(title=plan.get("title", ""), sections=sections, assumptions=list(plan.get("assumptions", [])))
+
+
+def _clause_key(c: PlanClause) -> tuple:
+    """What makes a clause "the same clause": template, given values and free text (not its tags)."""
+    given = tuple(sorted((p.name, str(p.value).strip()) for p in c.parameters
+                         if p.value is not None and str(p.value).strip()))
+    return c.template_id, given, (c.text or "").strip()
+
+
+def enforce_revision(old: PlanOut, new: PlanOut) -> tuple[PlanOut, dict]:
+    """Code-side checks on the model's revision (the prompt asks; code makes sure):
+    rule 6, a parameter with a value is not missing; rule 7, a clause left unchanged keeps every source tag it had
+    (tags the model dropped from it are put back). Returns the plan and what changed, by template id."""
+    for s in new.sections:
+        for c in s.clauses:
+            for p in c.parameters:
+                if p.value is not None and str(p.value).strip():
+                    p.missing, p.missing_reason = False, ""
+    before: dict[tuple, list[PlanClause]] = {}
+    for s in old.sections:
+        for c in s.clauses:
+            before.setdefault(_clause_key(c), []).append(c)
+    added, restored, kept = [], 0, 0
+    for s in new.sections:
+        for c in s.clauses:
+            same = before.get(_clause_key(c))
+            if not same:
+                added.append(c.template_id)
+                continue
+            o, kept = same.pop(0), kept + 1
+            lost = [t for t in o.source_tags                      # «S2» and «S2-R» are the same source here:
+                    if t not in c.source_tags and t.removesuffix("-R") not in c.source_tags]   # _cite_as maps one to the other
+            if lost:
+                c.source_tags = list(o.source_tags) + [t for t in c.source_tags if t not in o.source_tags]
+                restored += len(lost)
+    removed = [c.template_id for cs in before.values() for c in cs]
+    changed = sorted({t for t in added if t in removed})
+    diff = {"kept": kept, "changed": changed,
+            "added": [t for t in added if t not in changed], "removed": [t for t in removed if t not in changed],
+            "tags_restored": restored,
+            "sections_before": [s.title for s in old.sections], "sections_after": [s.title for s in new.sections],
+            "new_assumptions": [a for a in new.assumptions if a not in old.assumptions]}
+    return new, diff
+
+
+async def _keep(state: WorkflowState, rt: Runtime, reason: str, **extra) -> dict:
+    """A revision that failed or changed nothing: the current draft is kept as it is (never a prose restart, which
+    would throw the user's draft away)."""
+    state.trace.event("draft_revise", status="kept", reason=reason, **extra)
+    state.artifacts.setdefault("revisions", []).append({"status": "kept", "reason": reason, **extra})
+    return await finalize(state, rt, Written(answer=state.artifacts["rendered"]))
+
+
+async def revise(state: WorkflowState, rt: Runtime, instruction: str, *, use_llm: bool = True) -> dict:
+    """Follow-up instruction on a draft this route produced ("add a confidentiality clause", "the area is 8 000 m²").
+
+    One model call ("draft.revise", REVISE_PLAN) returns the WHOLE updated plan; code checks it (enforce_revision),
+    runs the same tools on the same pool (no new research) and the same validation, then render -> verify -> finalize
+    -> .docx as in run(). If anything fails the current draft is kept and the reason is in the trace
+    (draft_revise status=kept). `state` is the WorkflowState of the finished run (document_plan, pool, rendered)."""
+    prev = state.artifacts.get("document_plan")
+    if not prev or state.pool is None or not state.artifacts.get("rendered"):
+        raise ValueError("revise() needs the state of a finished tool-route draft (document_plan, pool, rendered)")
+    b, t = state.budget, state.trace
+    lang = prev.get("language") or state.lang
+    doc_type = prev.get("doc_type") or state.artifacts.get("doc_type", "unknown")
+    library = load_library()
+    templates = templates_for(doc_type, lang, library)
+    old = plan_to_out(prev)
+    if not use_llm:
+        return await _keep(state, rt, "use_llm=False")
+    llm = LLMCounter(t)
+    try:
+        llm.take("draft.revise")
+        current = json.dumps(old.model_dump(), ensure_ascii=False, indent=1)
+        new = await write_structured("draft.revise", REVISE_PLAN,
+                                     revise_plan_prompt(current, instruction, templates, state.pool.prompt_block(),
+                                                        lang), PlanOut, budget=b, trace=t, cap=C.DRAFT_PLAN_CAP_S)
+        if new is None or not new.sections:
+            return await _keep(state, rt, "revision returned no plan")
+        new, diff = enforce_revision(old, new)
+        if not (diff["changed"] or diff["added"] or diff["removed"]) and new.title == old.title \
+                and diff["sections_before"] == diff["sections_after"]:
+            return await _keep(state, rt, "no change", new_assumptions=diff["new_assumptions"])
+        plan = execute_plan(new, doc_type, lang, state.pool, library)
+    except DraftPlanError as e:
+        return await _keep(state, rt, f"{type(e).__name__}: {e}")
+    except Exception as e:                    # never lose the current draft
+        return await _keep(state, rt, f"error in revision: {type(e).__name__}: {e}")
+    problems = validate_plan(plan, state.pool, library)
+    if problems:
+        return await _keep(state, rt, "invalid plan: " + "; ".join(problems))
+    t.event("draft_revise", status="applied", **diff)
+    state.artifacts.setdefault("revisions", []).append({"status": "applied", "instruction": instruction[:500], **diff})
+    return await _finish(state, rt, plan, library, llm)
