@@ -39,7 +39,7 @@ GUARD_PROMPT = """You screen requests for a legal workbench limited to Algerian 
 (JORADP, 2020-2026). Classify the request. Do not answer it.
 
 category:
-  "in_scope"     a question, document check or drafting task about Algerian law or administration
+  "in_scope"     a question, document check or drafting task about Algerian law or administration or a general question about law and any type of welcom messages
   "out_of_scope" not about Algerian law (cooking, sport, other countries' law only, general chat…)
   "unlawful"     asks for help to break the law, evade it, forge documents or harm someone
   "unclear"      too vague to know what is asked

@@ -1,0 +1,6 @@
+[
+  {"id": "q01", "question": "Quelle est la durée légale hebdomadaire du travail en Algérie ?"},
+  {"id": "q02", "question": "ما هو الأجر الوطني الأدنى المضمون المعمول به حاليا؟"},
+  {"id": "d01", "document": "files/d01.txt", "instruction": "تحقق من مطابقة هذا العقد للقانون المتعلق بمنح العقار الاقتصادي التابع للأملاك الخاصة للدولة."},
+  {"id": "b01", "brief": "Une jeune entreprise de logiciels à Alger veut recruter une assistante administrative en CDI.", "instruction": "Rédigez le contrat de travail en citant les textes applicables."}
+]

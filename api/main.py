@@ -5,6 +5,7 @@ Serve the interface:      python -m http.server 8000 --directory web    ->  http
 
 POST /ask runs the same thing as `python run.py ask "..."` (agentic.Pipeline.ask) and returns its result in the
 shape the interface expects (built by agentic/ask/view.py).
+POST /draft runs agentic.Pipeline.draft_brief on the request and the interface's answers (draft_view).
 POST /check saves the uploaded file under outputs/uploads/, runs agentic.Pipeline.check_document on it and returns
 the view built by agentic/check/view.py; GET /files/{name} serves the corrected .docx it wrote.
 """
@@ -147,7 +148,66 @@ def files(name: str) -> FileResponse:
                         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 
 
+ANSWER_TEXT = {   # the interface's two questions (web/js/i18n.js draft.q1 / q2), added to the brief in words
+    "fr": {"a1": "Durée du contrat : {} mois.", "a2": {"none": "Pas de période d'essai.",
+                                                       "cc": "Période d'essai selon la convention collective."}},
+    "ar": {"a1": "مدة العقد: {} أشهر.", "a2": {"none": "بدون فترة تجريبية.", "cc": "فترة تجريبية وفق الاتفاقية الجماعية."}},
+}
+TAG_RX = re.compile(r"\s*\[(S\d+(?:-R)?)\]")
+HEAD_RX = re.compile(r"^#{1,4}\s+(.*)$")
+
+
+def draft_view(result: dict, lang: str) -> dict:
+    """The Draft result as the interface shows it: one article per section of the document, with the source of
+    its first citation; the sources themselves come with it (the article viewer needs no second request)."""
+    from agentic.shared.passages import journal, short_ref
+    if result.get("refused"):
+        return {"refused": True, "message": result.get("answer", ""), "articles": []}
+    passages, by_tag = {}, {}
+    for c in result.get("citations") or []:
+        pid = str(c.get("part_id") or c.get("tag"))
+        by_tag[c.get("tag")] = pid
+        passages.setdefault(pid, {"ref": short_ref(c.get("citation", "")), "text": c.get("quote", ""),
+                                  "url": c.get("page_url"), "journal": journal(c.get("page_url"), lang)})
+    articles, label, lines = [], "", []
+
+    def flush():
+        text = "\n".join(lines).strip()
+        if not text and not label:
+            return
+        tags = TAG_RX.findall(text)
+        pid = next((by_tag[t] for t in tags if t in by_tag), None)
+        articles.append({"label": label, "text": TAG_RX.sub("", text).strip(),
+                         "ref": passages[pid]["ref"] if pid else "", "passage_id": pid})
+
+    for line in (result.get("answer") or "").splitlines():
+        m = HEAD_RX.match(line.strip())
+        if m:
+            flush()
+            label, lines = TAG_RX.sub("", m.group(1)).strip(" *"), []
+        else:
+            lines.append(line)
+    flush()
+    files = (result.get("artifacts") or {}).get("files") or []
+    return {"refused": False, "articles": [a for a in articles if a["text"] or a["label"]], "passages": passages,
+            "file": next((f.get("filename") for f in files if f.get("filename")), None),
+            "markdown": TAG_RX.sub("", result.get("answer") or ""), "draft_id": result.get("draft_id")}
+
+
 @app.post("/draft")
 def draft(body: DraftBody) -> dict:
-    # Owner: Draft (agentic/draft, through agentic.Pipeline.draft_brief)
-    raise _not_implemented("/draft")
+    """Write a document from the request (+ the interface's two answers) with the Draft agent."""
+    lang = body.lang if body.lang in ("fr", "ar") else "fr"
+    request = body.request.strip()
+    if not request:
+        raise HTTPException(status_code=400, detail="describe the document to write")
+    t = ANSWER_TEXT[lang]
+    extra = []
+    if body.answers.a1:
+        extra.append(t["a1"].format(body.answers.a1))
+    if body.answers.a2 in t["a2"]:
+        extra.append(t["a2"][body.answers.a2])
+    brief = " ".join([request] + extra)
+    with _lock:
+        r = pipeline().draft_brief(brief, request, save=True)
+    return draft_view(r, lang)
