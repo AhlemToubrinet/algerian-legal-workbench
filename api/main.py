@@ -18,7 +18,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
 
 app = FastAPI(title="Algerian Legal Workbench API", version="0.2.0")
@@ -62,6 +62,12 @@ class DraftBody(BaseModel):
 
 def _not_implemented(feature: str) -> HTTPException:
     return HTTPException(status_code=501, detail=f"{feature} is not implemented yet")
+
+
+@app.get("/", include_in_schema=False)
+def home() -> RedirectResponse:
+    """Opening the API in a browser leads to the interface (served on port 8000), not to a 404."""
+    return RedirectResponse("http://localhost:8000")
 
 
 @app.get("/health")

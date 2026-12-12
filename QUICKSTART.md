@@ -61,8 +61,22 @@ It must end with `all good`.
 
 ## 4. Start the backend and the frontend
 
-Two terminals, both in the repository folder, with the environment activated
-(`.\.venv\Scripts\Activate.ps1` on Windows, `source .venv/bin/activate` on Linux / macOS).
+**The easy way: one command** (from any folder, no need to activate the environment):
+
+```powershell
+# Windows: opens the backend and the frontend in two windows, then the browser
+powershell -ExecutionPolicy Bypass -File scripts\start.ps1
+```
+```bash
+# Linux / macOS: both in this terminal, Ctrl+C stops both
+bash scripts/start.sh
+```
+
+Then use **http://localhost:8000**. To stop on Windows, close the two server windows.
+
+**Or by hand**, in two terminals, both **in the repository folder** (`cd algerian-legal-workbench`), with the
+environment activated (`.\.venv\Scripts\Activate.ps1` on Windows, `source .venv/bin/activate` on Linux / macOS).
+Without activation, `uvicorn` is "not recognized": then write `.\.venv\Scripts\python.exe -m uvicorn …` instead.
 
 **Terminal 1: the backend (API, the agents)**
 
@@ -94,26 +108,90 @@ Every answer shows the article of the Journal officiel it comes from (click it t
 gazette PDF). Vérifier and Rédiger also give a Word (.docx) file to download.
 The first request after starting the backend is slower: it loads the models.
 
-### Without the interface: a JSON file
+## 6. Without the interface: a JSON file of tasks
 
-Write the tasks in a file (document paths are relative to the file):
+`solve.py` reads a JSON file, sends **each task to the right agent**, and writes all the answers to one JSON
+file. The backend and frontend of step 4 are not needed for this (only steps 1-3).
+
+### The input file
+
+A list of tasks. The field present in each task decides the agent:
+
+| Field | Agent | Other fields | Example |
+|---|---|---|---|
+| `question` | **Ask** | — | `{"id": "q01", "question": "…"}` |
+| `document` | **Check** | `instruction`: what to check | `{"id": "d01", "document": "files/contrat.pdf", "instruction": "…"}` |
+| `brief` | **Draft** | `instruction`: what to write | `{"id": "b01", "brief": "…", "instruction": "…"}` |
+
+- `id` names the task in the answers (given automatically as `t01`, `t02`… when missing).
+- `document` is a path **relative to the JSON file's folder** (PDF, Word `.docx` or text).
+- Questions and instructions can be in French or Arabic; the answer comes in the same language.
+
+Example, `my_tasks.json` (a ready one: `eval/tasks_small.json`):
 
 ```json
 [
   {"id": "q01", "question": "Quelle est la durée légale hebdomadaire du travail ?"},
+  {"id": "q02", "question": "ما هو الأجر الوطني الأدنى المضمون المعمول به حاليا؟"},
   {"id": "d01", "document": "files/d01.txt", "instruction": "Vérifie la conformité de ce contrat."},
   {"id": "b01", "brief": "Une PME veut recruter une assistante en CDI.", "instruction": "Rédige le contrat."}
 ]
 ```
 
-Then:
+### Run it
 
 ```bash
-python solve.py eval/tasks_small.json answers.json
+python solve.py my_tasks.json answers.json
 ```
 
-Each task goes to its agent (question → Ask, document → Check, brief → Draft), and `answers.json` gets one
-answer per task: `{"id", "answer", "refused", "citations", "passages"}`.
+(Without the second name, the answers go to `answers.json` next to the task file.)
+
+It loads the models once, then shows each task and its agent:
+
+```
+4 tasks from my_tasks.json; loading the models (once)…
+[1/4] q01 -> Ask agent …
+    done in 16s | refused=False | 2 citations
+[2/4] q02 -> Ask agent …
+[3/4] d01 -> Check agent …
+[4/4] b01 -> Draft agent …
+wrote 4 answers to answers.json
+```
+
+The answer file is rewritten after every task: if the run is stopped, the finished answers are kept.
+
+### The output file
+
+One answer per task, in the same order as the input:
+
+```json
+[
+  {
+    "id": "q01",
+    "answer": "… the full answer, in Markdown …",
+    "refused": false,
+    "citations": [{"text": "Décret présidentiel n° 26-01", "article": "Article 1er"}],
+    "passages": ["fr-decret_presidentiel-26-01~a1"]
+  }
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `answer` | the answer (Ask), the report with the corrected version (Check), or the new document (Draft) |
+| `refused` | `true` when the agent refused: out of scope, unlawful, or no source in the Journal officiel |
+| `citations` | the texts and articles the answer cites |
+| `passages` | the ids of the passages of the knowledge base the answer used |
+
+Also written: the Word files of Check and Draft in `outputs/documents/`, and the full trace of each task
+(every step, sources, timings) in `outputs/*.json`.
+
+### Other ways to run a task file
+
+| Command | When |
+|---|---|
+| `python run.py my_tasks.json answers.json` | the official runner: 45-minute guard (tasks past it are answered from the sources only), `--resume` after a crash, `--profile`, `--no-llm` |
+| `run_tasks.ipynb` | in Jupyter or on an HPC: settings in its first cell (or `TASKS=… ANSWERS=…` environment variables) |
 
 ## Stop
 
