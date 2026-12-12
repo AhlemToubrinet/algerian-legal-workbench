@@ -60,37 +60,62 @@ function mockPassage(lang, id) {
 }
 
 // ---------- Check ----------
-// file: a File from the file picker, or null for the sample contract.
-// Returns { clauses: [{n, text|null, status: "ok"|"missing"|"bad"}],
-//           findings: [{type, title, desc, fix, fix_text, ref, passage_id, clause_index}] }
-export function check(lang, file) {
+// file: a File from the file picker, or null for the sample contract. instruction: optional, what to check.
+// Returns (agentic/check/view.py) { refused, summary, stats, clauses: [{n, text|null, status, findings}],
+//   findings: [{type, title, requirement, desc, fix, quote, clause_index, ref, passage_id, refs}],
+//   passages: {id: {ref, text, url, journal}}, recommendations, revision, document_name, report_markdown }
+export function check(lang, file, instruction = "") {
   if (live) {
     const body = new FormData();
     if (file) body.append("file", file);
     body.append("lang", lang);
+    body.append("instruction", instruction);
     return request("/check", { method: "POST", body });
   }
-  return Promise.resolve(mockCheck(lang));
+  return new Promise((r) => setTimeout(() => r(mockCheck(lang, file)), 1200));
 }
 
-function mockCheck(lang) {
+// The corrected .docx written by the check (GET /files/{name}); none in mock mode.
+export function fileURL(name) {
+  return live && name ? `${API_BASE}/files/${encodeURIComponent(name)}` : null;
+}
+
+function mockCheck(lang, file) {
   const C = T[lang].check;
+  const findings = C.findings.map((f) => ({
+    type: f.type,
+    title: f.title,
+    requirement: "",
+    desc: f.desc,
+    fix: f.fix,
+    fix_text: FIXED_TEXT[lang][f.clause],
+    quote: C.clauses[f.clause].text || "",
+    clause_index: f.clause,
+    ref: f.ref,
+    passage_id: numOf(f.ref),
+    refs: [{ ref: f.ref, passage_id: numOf(f.ref) }],
+  }));
+  const clauses = C.clauses.map((c, i) => ({
+    n: c.n,
+    text: c.missing ? null : c.text,
+    status: c.missing ? "missing" : c.bad ? "bad" : "neutral",
+    findings: findings.map((f, fi) => (f.clause_index === i ? fi : -1)).filter((x) => x >= 0),
+  }));
+  const count = (t) => findings.filter((f) => f.type === t).length;
+  const passages = Object.fromEntries(findings.map((f) => [f.passage_id, mockPassage(lang, f.passage_id)]));
+  const fixed = C.clauses.map((c, i) => `## ${c.n}\n${FIXED_TEXT[lang][i] || c.text || ""}`).join("\n\n");
   return {
-    clauses: C.clauses.map((c) => ({
-      n: c.n,
-      text: c.missing ? null : c.text,
-      status: c.missing ? "missing" : c.bad ? "bad" : "ok",
-    })),
-    findings: C.findings.map((f) => ({
-      type: f.type,
-      title: f.title,
-      desc: f.desc,
-      fix: f.fix,
-      fix_text: FIXED_TEXT[lang][f.clause],
-      ref: f.ref,
-      passage_id: numOf(f.ref),
-      clause_index: f.clause,
-    })),
+    refused: false,
+    summary: C.initialSub,
+    document_name: file ? file.name : C.sampleName,
+    stats: { findings: { illegal: count("illegal"), missing: count("missing"), verify: 0, ok: 0 } },
+    clauses,
+    findings,
+    passages,
+    recommendations: [],
+    revision: { title: C.docTitle, markdown: fixed, refined: true, applied: findings.length,
+                changes: findings.map((f) => f.fix), notes: [], file: null },
+    report_markdown: "",
   };
 }
 

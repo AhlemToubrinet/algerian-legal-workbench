@@ -111,6 +111,19 @@ def render_report(summary: str, findings: list[Finding], recommendations: list[s
 
 
 async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dict:
+    """The workflow (_run), plus result["view"]: the check as the web interface expects it (check/view.py)."""
+    from . import view
+    result = await _run(state, rt, use_llm=use_llm)
+    a = state.artifacts
+    result["view"] = view.build(
+        state.pool, state.lang or result.get("lang") or "fr", bool(result.get("refused")),
+        a.get("clauses") or [], a.get("findings") or [], summary=a.get("summary", ""),
+        recommendations=a.get("recommendations"), revision=a.get("revision"), files=a.get("files"),
+        fallback="findings" not in a, message=result.get("answer", "") if result.get("refused") else "")
+    return result
+
+
+async def _run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dict:
     b, t, cfg = state.budget, state.trace, rt.cfg
     state.material = await read_material(state, rt)
     text, instruction = state.material, state.request
@@ -142,6 +155,7 @@ async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dic
 
     findings, notes = validate_findings(report.findings, clauses, state.pool, text)
     state.artifacts["findings"] = [f.model_dump() for f in findings]
+    state.artifacts["summary"], state.artifacts["recommendations"] = report.summary, report.recommendations
     t.event("validate_findings", findings=len(findings), corrections=notes)
 
     revision = await revise_document(clauses, findings, state.pool, text, instruction, state.lang,
@@ -149,7 +163,7 @@ async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dic
     if revision is not None:
         state.artifacts["revision"] = {"refined": revision.refined, "title": revision.title,
                                        "applied": revision.applied, "changes": revision.changes,
-                                       "notes": revision.notes}
+                                       "notes": revision.notes, "markdown": revision.markdown}
     md = render_report(report.summary, findings, report.recommendations, state.lang,
                        revised=embed(revision, state.lang) if revision is not None else "")
     state.verification = await verify(md, state.pool, material=text, semantic=b.can_afford(VERIFY_MIN_S),

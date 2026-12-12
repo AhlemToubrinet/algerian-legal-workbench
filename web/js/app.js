@@ -371,15 +371,17 @@ async function renderRefusal(lang, rid) {
 }
 
 // ---------- Article viewer (modal) ----------
-async function openPassage(lang, id, fix) {
+async function openPassage(lang, id, fix, data) {
   const t = T[lang].ask;
   const c = T[lang].check;
   const dlg = $("#modal");
-  let pas;
-  try {
-    pas = await API.passage(lang, id);
-  } catch {
-    pas = { ref: "", text: t.error };
+  let pas = data;                     // Check sends the passage with its answer: no second request
+  if (!pas) {
+    try {
+      pas = await API.passage(lang, id);
+    } catch {
+      pas = { ref: "", text: t.error };
+    }
   }
   dlg.innerHTML = `
     <div class="modal-head">
@@ -395,6 +397,12 @@ async function openPassage(lang, id, fix) {
 }
 
 // ---------- Check ----------
+// The result comes from API.check (agentic/check/view.py in live mode):
+// { refused, summary, stats, clauses: [{n, text, status, findings}], findings: [...], passages: {...},
+//   recommendations: [...], revision: {title, markdown, refined, changes, notes, file} | null, document_name }
+const CHECK_TYPES = ["illegal", "missing", "verify", "ok"];
+const STAMP = { illegal: "stamp--illegal", missing: "stamp--missing", verify: "stamp--unchecked", ok: "stamp--verified" };
+
 function renderCheck(lang, rid) {
   const C = T[lang].check;
   $("#app").innerHTML = `
@@ -405,186 +413,410 @@ function renderCheck(lang, rid) {
         <h1 class="banner-title" id="bannerTitle">${esc(C.initialTitle)}</h1>
         <p class="muted" id="bannerSub" style="margin:6px 0 0">${esc(C.initialSub)}</p>
       </div>
-      <div class="banner-actions">
-        <button class="btn btn--primary" id="dlBtn" type="button" disabled>${icon("download")} ${esc(C.downloadPdf)}</button>
-      </div>
+      <div class="banner-actions" id="bannerActions"></div>
     </div>
 
-    <div class="upload">
-      <div>
-        <p style="margin:0 0 4px;color:var(--ink)">${esc(C.uploadText)}</p>
-        <span class="caption">${esc(C.uploadHint)}</span>
-      </div>
-      <div class="upload-actions">
-        <label class="btn btn--primary btn--small" for="fileIn">${icon("upload")} ${esc(C.uploadBtn)}</label>
-        <button class="btn btn--small" id="sampleBtn" type="button">${esc(C.sampleBtn)}</button>
-        <input id="fileIn" type="file" accept=".pdf,.doc,.docx,.txt" hidden>
-      </div>
-    </div>
-    <div class="progress" id="prog" hidden><span></span></div>
-
-    <div class="check-layout" style="margin-top:24px">
-      <article class="card doc">
-        <div class="doc-head">
-          <h2 class="doc-title" id="docTitle">${esc(C.docTitle)}</h2>
-          <div class="legend">
-            <span><i class="dot" style="background:var(--olive-600)"></i>${esc(C.legendOk)}</span>
-            <span><i class="dot" style="background:var(--amber-600)"></i>${esc(C.legendMissing)}</span>
-            <span><i class="dot" style="background:var(--brick-600)"></i>${esc(C.legendBad)}</span>
+    <form class="upload upload--check" id="uploadBox">
+      <div class="upload-main">
+        <div class="upload-file">
+          <span class="upload-ico">${icon("upload")}</span>
+          <div>
+            <p style="margin:0 0 2px;color:var(--ink)" id="fileLabel">${esc(C.uploadText)}</p>
+            <span class="caption">${esc(C.uploadHint)}</span>
           </div>
         </div>
-        <div id="clauses"></div>
-      </article>
-      <aside class="findings">
-        <h2 class="h2" id="findTitle"></h2>
-        <div id="findings"></div>
-      </aside>
-    </div>
+        <div class="upload-actions">
+          <label class="btn btn--small" for="fileIn">${icon("upload")} ${esc(C.uploadBtn)}</label>
+          <button class="btn btn--ghost btn--small" id="sampleBtn" type="button">${esc(C.sampleBtn)}</button>
+          <input id="fileIn" type="file" accept=".pdf,.docx,.txt" hidden>
+        </div>
+      </div>
+      <label class="instr">
+        <span class="label">${esc(C.instructionLabel)}</span>
+        <input class="input" id="instrIn" type="text" placeholder="${esc(C.instructionHint)}">
+      </label>
+      <div class="upload-go">
+        <button class="btn btn--primary" id="goBtn" type="submit" disabled>${icon("check")} ${esc(C.analyseBtn)}</button>
+      </div>
+    </form>
+
+    <div id="checkProgress" hidden></div>
+    <div id="checkResult"></div>
   </section>`;
 
-  state.check = { lang, decisions: {}, clauses: [], findings: [], analysed: false, name: null };
-  renderClauses();
-  $("#fileIn").addEventListener("change", (e) => {
-    const f = e.target.files[0];
+  state.check = { lang, rid, file: null, res: null, filter: "issues", tab: "analysis", focus: null };
+  const box = $("#uploadBox");
+  const pick = (f) => {
+    if (!f) return;
+    state.check.file = f;
+    $("#fileLabel").textContent = f.name;
+    $("#goBtn").disabled = false;
+  };
+  $("#fileIn").addEventListener("change", (e) => pick(e.target.files[0]));
+  box.addEventListener("dragover", (e) => { e.preventDefault(); box.classList.add("is-drag"); });
+  box.addEventListener("dragleave", () => box.classList.remove("is-drag"));
+  box.addEventListener("drop", (e) => {
+    e.preventDefault();
+    box.classList.remove("is-drag");
+    pick(e.dataTransfer.files[0]);
+  });
+  box.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = state.check.file;
     if (f) analyse(lang, f, f.name, rid);
   });
   $("#sampleBtn").addEventListener("click", () => analyse(lang, null, C.sampleName, rid));
 }
 
-function countOpen() {
-  const s = state.check;
-  return s.findings.length - Object.keys(s.decisions).length;
-}
-
 async function analyse(lang, file, name, rid) {
   const C = T[lang].check;
   const s = state.check;
-  const bar = $("#prog");
-  const span = bar.querySelector("span");
-  s.name = name;
-  s.analysed = false;
-  bar.hidden = false;
-  span.style.width = "0%";
-  $("#dlBtn").disabled = true;
+  s.res = null;
+  $("#checkResult").innerHTML = "";
+  $("#bannerActions").innerHTML = "";
+  $("#goBtn").disabled = true;
+  $("#sampleBtn").disabled = true;
   $("#bannerTitle").textContent = `${C.uploading} ${name}…`;
-  $("#bannerSub").textContent = "";
+  $("#bannerSub").textContent = C.waitSub;
   setMascot("bannerMascot", "thinking", "head", "think");
 
-  const pending = API.check(lang, file).then(
-    (res) => ({ res }),
-    (err) => ({ err })
-  );
-  for (let p = 25; p <= 100; p += 25) {
-    if (rid !== state.rid) return;
-    span.style.width = p + "%";
-    await wait(300);
+  // Live steps: the real check takes 1-3 minutes, so the steps advance on a timer while we wait.
+  const prog = $("#checkProgress");
+  prog.hidden = false;
+  prog.innerHTML = `
+    <div class="card card--soft check-wait">
+      <div class="progress progress--busy"><span></span></div>
+      <ul class="steps-live">${C.analysisSteps.map((t, i) => `<li data-step="${i}"><span class="tick"></span>${esc(t)}</li>`).join("")}</ul>
+      <span class="caption" id="elapsed"></span>
+    </div>`;
+  const t0 = Date.now();
+  const marks = [0, 8, 25, 70];                 // seconds after which each step is shown as current
+  const tick = () => {
+    const sec = Math.round((Date.now() - t0) / 1000);
+    const now = marks.filter((m) => sec >= m).length - 1;
+    prog.querySelectorAll("[data-step]").forEach((li, i) => {
+      li.classList.toggle("is-done", i < now);
+      li.classList.toggle("is-now", i === now);
+      li.querySelector(".tick").textContent = i < now ? "✓" : "";
+    });
+    const el = $("#elapsed");
+    if (el) el.textContent = C.elapsed(sec);
+  };
+  tick();
+  const timer = setInterval(tick, 1000);
+
+  let res, err;
+  try {
+    res = await API.check(lang, file, $("#instrIn").value.trim());
+  } catch (e) {
+    err = e;
   }
-  const { res, err } = await pending;
+  clearInterval(timer);
   if (rid !== state.rid) return;
-  bar.hidden = true;
-  if (err) {
-    $("#bannerTitle").textContent = T[lang].ask.error;
-    $("#bannerSub").textContent = "";
+  prog.hidden = true;
+  $("#goBtn").disabled = !s.file;
+  $("#sampleBtn").disabled = false;
+
+  if (err || !res || res.refused) {
+    $("#bannerTitle").textContent = err ? T[lang].ask.error : C.refusedTitle;
+    $("#bannerSub").textContent = (res && res.message) || (err ? C.errorSub : "");
     setMascot("bannerMascot", "sorry", "head", "sorry");
     return;
   }
-  s.analysed = true;
-  s.clauses = res.clauses;
-  s.findings = res.findings;
-  s.decisions = {};
-  $("#docTitle").textContent = C.docTitle;
-  renderClauses();
-  renderFindings();
-  $("#dlBtn").disabled = false;
-  await updateBanner(true, rid);
-}
-
-async function updateBanner(animate, rid) {
-  const C = T[state.check.lang].check;
-  const open = countOpen();
-  setMascot("bannerMascot", open > 0 ? "found" : "happy", "head", open > 0 ? "found" : "happy");
-  const title = open > 0 ? C.bannerIssues(open) : C.bannerOk;
-  if (animate) {
-    if (!(await stream($("#bannerTitle"), title, rid))) return;
-  } else {
-    $("#bannerTitle").textContent = title;
+  s.res = res;
+  s.name = res.document_name || name;
+  const issues = res.findings.filter((f) => f.type === "illegal" || f.type === "missing").length;
+  s.filter = issues ? "issues" : "all";
+  s.tab = "analysis";
+  renderResult();
+  setMascot("bannerMascot", issues ? "found" : "happy", "head", issues ? "found" : "happy");
+  const title = issues ? C.bannerIssues(issues) : C.bannerOk;
+  if (await stream($("#bannerTitle"), title, rid)) {
+    $("#bannerSub").textContent = res.fallback ? C.fallbackSub : C.bannerSub(issues);
   }
-  $("#bannerSub").textContent = C.bannerSub(open);
 }
 
-function renderClauses() {
+function renderResult() {
   const s = state.check;
   const C = T[s.lang].check;
-  if (!s.analysed) {
-    $("#clauses").innerHTML = `<p class="muted" style="margin:0">${esc(C.emptyDoc)}</p>`;
-    return;
-  }
-  $("#clauses").innerHTML = s.clauses
-    .map((c, i) => {
-      const cls = c.status === "missing" ? "clause--missing" : c.status === "bad" ? "clause--bad" : "clause--ok";
-      const fi = s.findings.findIndex((f) => f.clause_index === i);
-      let body = `<p>${esc(c.text || "")}</p>`;
-      if (c.status === "missing") body = `<p>${esc(C.missingText)}</p><button class="link-fix" type="button" data-finding="${fi}">${esc(C.missingFix)}</button>`;
-      else if (c.status === "bad") body = `<p>${esc(c.text)}</p><button class="link-fix" type="button" data-finding="${fi}">${esc(C.viewArticle)}</button>`;
-      return `<div class="clause ${cls}"><div class="clause-label">${esc(c.n)}</div>${body}</div>`;
-    })
+  const r = s.res;
+  const n = r.stats?.findings || {};
+  const tile = (key, count, label) => `
+    <button class="stat stat--${key} ${s.filter === key ? "is-on" : ""}" type="button" data-filter="${key}" aria-pressed="${s.filter === key}">
+      <span class="stat-num">${count}</span><span class="stat-label">${esc(label)}</span>
+    </button>`;
+  $("#bannerActions").innerHTML = r.revision
+    ? `<button class="btn btn--primary btn--small" type="button" data-tab="revision">${icon("draft")} ${esc(C.seeRevision)}</button>`
+    : "";
+  $("#checkResult").innerHTML = `
+    <div class="card check-summary">
+      <div class="check-summary-text">
+        <span class="label">${esc(C.summaryLabel)} · ${esc(s.name || "")}</span>
+        <p>${esc(r.summary || C.noSummary)}</p>
+      </div>
+      <div class="stats">
+        ${tile("illegal", n.illegal || 0, C.statIllegal)}
+        ${tile("missing", n.missing || 0, C.statMissing)}
+        ${tile("verify", n.verify || 0, C.statVerify)}
+        ${tile("ok", n.ok || 0, C.statOk)}
+      </div>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button class="tab ${s.tab === "analysis" ? "is-on" : ""}" role="tab" type="button" data-tab="analysis">${icon("check")} ${esc(C.tabAnalysis)}</button>
+      <button class="tab ${s.tab === "revision" ? "is-on" : ""}" role="tab" type="button" data-tab="revision" ${r.revision ? "" : "disabled"}>${icon("draft")} ${esc(C.tabRevision)}</button>
+      <button class="tab ${s.tab === "report" ? "is-on" : ""}" role="tab" type="button" data-tab="report" ${r.report_markdown ? "" : "disabled"}>${icon("gazette")} ${esc(C.tabReport)}</button>
+    </div>
+    <div id="tabBody"></div>`;
+  renderTab();
+}
+
+function renderTab() {
+  const s = state.check;
+  if (s.tab === "revision") return renderRevision();
+  if (s.tab === "report") return renderReport();
+  renderAnalysis();
+}
+
+function visible(f) {
+  const want = state.check.filter;
+  if (want === "all") return true;
+  if (want === "issues") return f.type === "illegal" || f.type === "missing";
+  return f.type === want;
+}
+
+function renderAnalysis() {
+  const s = state.check;
+  const C = T[s.lang].check;
+  const r = s.res;
+  const shown = r.findings.map((f, i) => [f, i]).filter(([f]) => visible(f));
+  const filters = ["issues", "all", ...CHECK_TYPES]
+    .map((k) => `<button class="chip chip--option" type="button" data-filter="${k}" aria-pressed="${s.filter === k}">${esc(C.filters[k])}</button>`)
     .join("");
-}
-
-function renderFindings() {
-  const s = state.check;
-  const C = T[s.lang].check;
-  if (!s.analysed) {
-    $("#findTitle").textContent = "";
-    $("#findings").innerHTML = "";
-    return;
-  }
-  const open = countOpen();
-  $("#findTitle").textContent = open > 0 ? C.findingsTitle(open) : C.findingsDone;
-  $("#findings").innerHTML = s.findings
-    .map((f, i) => {
-      const d = s.decisions[i];
-      const stamp = f.type === "illegal" ? ["stamp--illegal", C.stampIllegal] : ["stamp--missing", C.stampMissing];
-      const foot = d
-        ? `<span class="finding-note">${esc(d === "accepted" ? C.accepted : C.ignored)}</span>`
-        : `<div style="display:flex;gap:10px;align-items:center">
-             <button class="btn btn--primary btn--small" type="button" data-act="accept" data-i="${i}">${esc(C.accept)}</button>
-             <button class="btn btn--ghost btn--small" type="button" data-act="ignore" data-i="${i}">${esc(C.ignore)}</button>
-           </div>`;
-      return `
-      <article class="card finding finding--${f.type} ${d ? "is-done" : ""}">
-        <div class="finding-top"><span class="stamp ${stamp[0]}">${esc(stamp[1])}</span></div>
-        <h3 class="h3">${esc(f.title)}</h3>
-        <p>${esc(f.desc)}</p>
-        <div class="fix"><span class="label">${esc(C.proposed)}</span><p class="fix-text">${esc(f.fix)}</p></div>
-        <div class="finding-foot">
-          <button class="chip chip--ref" type="button" data-finding="${i}">${icon("bookmark")} ${esc(f.ref)}</button>
-          ${foot}
+  $("#tabBody").innerHTML = `
+    <div class="check-layout">
+      <article class="card doc">
+        <div class="doc-head">
+          <h2 class="doc-title">${esc(C.docTitleLive)}</h2>
+          <div class="legend">
+            <span><i class="dot" style="background:var(--brick-600)"></i>${esc(C.legendBad)}</span>
+            <span><i class="dot" style="background:var(--amber-600)"></i>${esc(C.legendMissing)}</span>
+            <span><i class="dot" style="background:var(--ink-400)"></i>${esc(C.legendVerify)}</span>
+            <span><i class="dot" style="background:var(--olive-600)"></i>${esc(C.legendOk)}</span>
+          </div>
         </div>
-      </article>`;
-    })
-    .join("");
+        <div id="clauses">${r.clauses.map(clauseHTML).join("")}</div>
+      </article>
+      <aside class="findings">
+        <div class="findings-head">
+          <h2 class="h2" style="margin:0">${esc(C.findingsLive(shown.length))}</h2>
+          <div class="filters">${filters}</div>
+        </div>
+        <div id="findings">${shown.length ? shown.map(([f, i]) => findingHTML(f, i)).join("") : `<p class="muted">${esc(C.noFindings)}</p>`}</div>
+        ${r.recommendations?.length ? `
+        <div class="card card--soft reco">
+          <span class="label">${esc(C.recoTitle)}</span>
+          <ul>${r.recommendations.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+        </div>` : ""}
+      </aside>
+    </div>`;
 }
 
-function decide(i, action) {
-  const s = state.check;
-  const f = s.findings[i];
-  if (action === "accept") {
-    s.decisions[i] = "accepted";
-    s.clauses[f.clause_index] = { n: s.clauses[f.clause_index].n, text: f.fix_text, status: "ok" };
-  } else {
-    s.decisions[i] = "ignored";
-  }
-  renderClauses();
-  renderFindings();
-  updateBanner(false);
+function clauseHTML(c, ci) {
+  const C = T[state.check.lang].check;
+  const cls = { bad: "clause--bad", missing: "clause--missing", verify: "clause--verify", ok: "clause--ok" }[c.status] || "clause--neutral";
+  const focus = state.check.focus === ci ? "is-focus" : "";
+  const link = c.findings.length
+    ? `<button class="link-fix" type="button" data-goto="${c.findings[0]}">${esc(c.status === "ok" ? C.seeWhy : C.seeFinding)} (${c.findings.length})</button>`
+    : "";
+  const body = c.text === null ? `<p>${esc(C.missingClause)}</p>` : `<p>${esc(c.text)}</p>`;
+  return `<div class="clause ${cls} ${focus}" id="clause-${ci}" ${c.findings.length ? `data-goto="${c.findings[0]}"` : ""}>
+    <div class="clause-label">${esc(c.n)}</div>${body}${link}</div>`;
 }
 
-function downloadContract() {
+function findingHTML(f, i) {
+  const C = T[state.check.lang].check;
+  const refs = (f.refs || []).length
+    ? f.refs.map((x) => `<button class="chip chip--ref" type="button" data-passage="${esc(x.passage_id)}" data-fi="${i}">${icon("bookmark")} ${esc(x.ref)}</button>`).join("")
+    : `<span class="caption">${esc(C.noSource)}</span>`;
+  return `
+    <article class="card finding finding--${f.type} ${state.check.focus === f.clause_index ? "is-focus" : ""}" id="finding-${i}">
+      <div class="finding-top">
+        <span class="stamp ${STAMP[f.type]}">${esc(C.stamp[f.type])}</span>
+        ${f.clause_index !== null && f.clause_index !== undefined ? `<button class="link-fix link-fix--plain" type="button" data-clause="${f.clause_index}">${esc(C.seeInDoc)}</button>` : ""}
+      </div>
+      <h3 class="h3">${esc(f.title)}</h3>
+      ${f.quote ? `<blockquote class="quote">${esc(f.quote)}</blockquote>` : ""}
+      ${f.requirement ? `<div class="law"><span class="label">${esc(C.lawSays)}</span><p>${esc(f.requirement)}</p></div>` : ""}
+      ${f.desc ? `<p>${esc(f.desc)}</p>` : ""}
+      ${f.fix ? `<div class="fix"><span class="label">${esc(f.type === "verify" ? C.toDo : C.proposed)}</span><p class="fix-text">${esc(f.fix)}</p></div>` : ""}
+      <div class="finding-foot"><div class="refs">${refs}</div></div>
+    </article>`;
+}
+
+function renderRevision() {
   const s = state.check;
   const C = T[s.lang].check;
-  const body = `<h1>${esc(C.docTitle)}</h1>` + s.clauses.map((c) => `<h2>${esc(c.n)}</h2><p>${esc(c.text || C.missingText)}</p>`).join("");
-  printPDF(s.lang, C.docTitle, body);
+  const v = s.res.revision;
+  if (!v) return ($("#tabBody").innerHTML = `<p class="muted">${esc(C.noRevision)}</p>`);
+  const dl = v.file && API.fileURL ? API.fileURL(v.file) : null;
+  $("#tabBody").innerHTML = `
+    <div class="revision-layout">
+      <article class="card revision">
+        <div class="doc-head">
+          <div>
+            <span class="label">${esc(C.revisionLabel)}</span>
+            ${/^\s*#/.test(v.markdown) ? "" : `<h2 class="doc-title">${esc(v.title || C.docTitleLive)}</h2>`}
+          </div>
+          <span class="stamp ${v.refined ? "stamp--verified" : "stamp--unchecked"}">${esc(v.refined ? C.refined : C.combined)}</span>
+        </div>
+        <div class="md" id="revisionText">${markdownHTML(v.markdown)}</div>
+      </article>
+      <aside class="revision-side">
+        <div class="card">
+          <span class="label">${esc(C.downloadTitle)}</span>
+          <div class="dl-actions">
+            ${dl ? `<a class="btn btn--primary btn--small" href="${esc(dl)}" download>${icon("download")} ${esc(C.downloadDocx)}</a>` : ""}
+            <button class="btn btn--small" type="button" data-rev="print">${icon("download")} ${esc(C.downloadPdf)}</button>
+            <button class="btn btn--small" type="button" data-rev="copy">${icon("copy")} ${esc(C.copyText)}</button>
+          </div>
+          <p class="caption" style="margin:10px 0 0">${esc(C.revisionHint(v.applied || 0))}</p>
+        </div>
+        ${v.changes?.length ? `<div class="card card--soft"><span class="label">${esc(C.changesTitle)}</span><ul class="changes">${v.changes.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
+        ${v.notes?.length ? `<div class="card card--soft notes"><span class="label">${esc(C.notesTitle)}</span><ul>${v.notes.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
+      </aside>
+    </div>`;
+}
+
+function renderReport() {
+  const r = state.check.res;
+  $("#tabBody").innerHTML = `<article class="card md report">${markdownHTML(r.report_markdown || "")}</article>`;
+}
+
+// A small markdown reader for the corrected version and the report: headings, lists, bold, links, paragraphs.
+function inlineMD(text) {
+  return esc(text)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    .replace(/\[[^\]]*\]/g, (m) => (/^\[S\d/.test(m) ? "" : `<span class="fill">${m}</span>`));
+}
+function markdownHTML(md) {
+  const out = [];
+  let list = null;
+  const close = () => {
+    if (list) out.push(`</${list}>`);
+    list = null;
+  };
+  let prev = "";
+  for (const raw of String(md).split(/\r?\n/)) {
+    const line = raw.trimEnd();
+    let m;
+    if (!line.trim()) { close(); prev = ""; continue; }
+    if ((m = line.match(/^(#{1,6})\s+(.*)$/))) {
+      close();
+      const lvl = Math.min(m[1].length + 1, 5);
+      out.push(`<h${lvl}>${inlineMD(m[2])}</h${lvl}>`);
+    } else if (/^\s*(?:article|art\.|clause|المادّ?ة|البند)\s*[\wء-ي]+\s*[:.\-–]?\s*$/i.test(line)) {
+      close();
+      out.push(`<h4>${inlineMD(line.trim())}</h4>`);    // a lone «Article 3» line is the clause's heading
+    } else if ((m = line.match(/^\s*[-*•]\s+(.*)$/))) {
+      if (list !== "ul") { close(); out.push("<ul>"); list = "ul"; }
+      out.push(`<li>${inlineMD(m[1])}</li>`);
+    } else if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) {
+      if (list !== "ol") { close(); out.push("<ol>"); list = "ol"; }
+      out.push(`<li>${inlineMD(m[1])}</li>`);
+    } else if (line.startsWith("|")) {
+      close();
+      if (!/^\|[\s|:-]+\|$/.test(line)) out.push(`<p class="md-row">${inlineMD(line.replace(/^\||\|$/g, "").split("|").map((c) => c.trim()).join(" · "))}</p>`);
+    } else if (list && /^\s{2,}/.test(raw)) {
+      out.push(`<p class="md-sub">${inlineMD(line.trim())}</p>`);
+    } else if (!list && out.length && out[out.length - 1].startsWith("<p>") && !/^\s*$/.test(prev)) {
+      // a soft line break (text copied from a PDF): the line continues the paragraph above
+      out[out.length - 1] = out[out.length - 1].replace(/<\/p>$/, ` ${inlineMD(line.trim())}</p>`);
+    } else {
+      close();
+      out.push(`<p>${inlineMD(line)}</p>`);
+    }
+    prev = raw;
+  }
+  close();
+  return out.join("");
+}
+
+function focusFinding(i) {
+  const s = state.check;
+  const f = s.res.findings[i];
+  if (!f) return;
+  if (s.tab !== "analysis" || !visible(f)) {
+    s.tab = "analysis";
+    if (!visible(f)) s.filter = "all";
+    renderResult();
+  }
+  s.focus = f.clause_index;
+  renderAnalysis();
+  scrollTo(document.getElementById(`finding-${i}`));
+}
+
+function focusClause(ci) {
+  state.check.focus = ci;
+  renderAnalysis();
+  scrollTo(document.getElementById(`clause-${ci}`));
+}
+
+function revisionAction(kind) {
+  const s = state.check;
+  const C = T[s.lang].check;
+  const v = s.res.revision;
+  if (kind === "copy") {
+    navigator.clipboard?.writeText(v.markdown.replace(/\*\*/g, "")).then(() => {
+      const b = document.querySelector('[data-rev="copy"]');
+      if (b) b.textContent = C.copied;
+    });
+  } else {
+    printPDF(s.lang, v.title || C.docTitleLive, `<h1>${esc(v.title || C.docTitleLive)}</h1>${markdownHTML(v.markdown)}`);
+  }
+}
+
+function checkClick(e) {
+  const s = state.check;
+  if (!s || !s.res || !$("#checkResult")) return false;
+  const filter = e.target.closest("[data-filter]");
+  if (filter) {
+    s.filter = filter.dataset.filter;
+    s.tab = "analysis";
+    renderResult();
+    return true;
+  }
+  const tab = e.target.closest("[data-tab]");
+  if (tab && !tab.disabled) {
+    const fromBanner = !!tab.closest("#bannerActions");      // read before renderResult redraws the button
+    s.tab = tab.dataset.tab;
+    renderResult();
+    if (fromBanner) $(".tabs").scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+    return true;
+  }
+  const pas = e.target.closest("[data-passage]");
+  if (pas) {
+    const f = s.res.findings[Number(pas.dataset.fi)];
+    openPassage(s.lang, pas.dataset.passage, f?.fix, s.res.passages?.[pas.dataset.passage]);
+    return true;
+  }
+  const go = e.target.closest("[data-goto]");
+  if (go) {
+    focusFinding(Number(go.dataset.goto));
+    return true;
+  }
+  const cl = e.target.closest("[data-clause]");
+  if (cl) {
+    focusClause(Number(cl.dataset.clause));
+    return true;
+  }
+  const rev = e.target.closest("[data-rev]");
+  if (rev) {
+    revisionAction(rev.dataset.rev);
+    return true;
+  }
+  return false;
 }
 
 // ---------- Draft ----------
@@ -841,15 +1073,9 @@ document.addEventListener("click", (e) => {
     });
     return;
   }
-  const fi = e.target.closest("[data-finding]");
-  if (fi) {
-    const f = state.check.findings[Number(fi.dataset.finding)];
-    return openPassage(lang, f.passage_id, f.fix);
-  }
+  if (checkClick(e)) return;
   const open = e.target.closest("[data-open]");
   if (open) return openPassage(lang, open.dataset.open);
-  const act = e.target.closest("[data-act]");
-  if (act) return decide(Number(act.dataset.i), act.dataset.act);
 
   const opt = e.target.closest("[data-q]");
   if (opt) {
@@ -865,7 +1091,6 @@ document.addEventListener("click", (e) => {
     return renderDraftStage(lang);
   }
   if (e.target.closest("#dlDraft")) return downloadDraft();
-  if (e.target.closest("#dlBtn")) return downloadContract();
 });
 
 async function boot() {
