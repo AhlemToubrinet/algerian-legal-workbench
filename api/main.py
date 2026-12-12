@@ -1,23 +1,40 @@
-"""FastAPI app serving the workbench to the UI.
+"""FastAPI app serving the workbench to the UI (routes: docs/api-contract.md).
 
-Routes follow docs/api-contract.md. Until each feature is implemented, its route
-answers 501 so the interface shows an error instead of fake results.
+Run from the repo root:   uvicorn api.main:app --port 8080
+Serve the interface:      python -m http.server 8000 --directory web    ->  http://localhost:8000
 
-Run:  uvicorn api.main:app --reload --port 8080   (from the repo root)
+POST /ask runs the same thing as `python run.py ask "..."` (agentic.Pipeline.ask) and returns its result in the
+shape the interface expects (built by agentic/ask/view.py).
 """
+from __future__ import annotations
+
+import threading
+
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="Algerian Legal Workbench API", version="0.1.0")
+app = FastAPI(title="Algerian Legal Workbench API", version="0.2.0")
 
-# The interface is served on another port (python -m http.server 8000).
+# The interface is served on another port (python -m http.server 8000, or an editor's live server).
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:8000", "http://127.0.0.1:8000"],
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
+
+_pipeline = None
+_lock = threading.Lock()          # one question at a time: they share one GPU
+
+
+def pipeline():
+    """The Pipeline, loaded once (the first question waits for the models, like run.py)."""
+    global _pipeline
+    if _pipeline is None:
+        from agentic import Pipeline
+        _pipeline = Pipeline()
+    return _pipeline
 
 
 class AskBody(BaseModel):
@@ -47,13 +64,21 @@ def health() -> dict:
 
 @app.post("/ask")
 def ask(body: AskBody) -> dict:
-    # Owner: Ask (agentic/ask, through agentic.Pipeline.ask)
-    raise _not_implemented("/ask")
+    question = body.question.strip()
+    if not question:
+        return {"refused": True}
+    with _lock:
+        r = pipeline().ask(question, save=True)
+    view = r.get("view") or {"refused": True}
+    if view.get("refused"):
+        return {"refused": True}
+    return {"refused": False, "id": None, "question_translated": question,
+            "summary": view["summary"], "details": view["details"], "passages": view["passages"]}
 
 
 @app.get("/passages/{passage_id}")
 def passage(passage_id: str, lang: str = Query("fr")) -> dict:
-    # Owner: retrieval (rag/)
+    # Owner: retrieval (rag/). Not used by Ask: its passages come with the /ask answer.
     raise _not_implemented("/passages")
 
 

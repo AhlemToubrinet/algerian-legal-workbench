@@ -1,6 +1,7 @@
 import { T } from "./i18n.js";
 import { TOPICS, matchTopic } from "./data.js";
 import * as API from "./api.js";
+import { API_MODE } from "./config.js";
 
 // ---------- State & helpers ----------
 const MOODS = ["body", "happy", "thinking", "found", "sorry"];
@@ -114,7 +115,7 @@ function renderChrome({ lang, page }) {
         .join("")}
       <a class="lang-pill" href="${otherHref}" lang="${ot}" aria-label="${esc(t.langLabel)}">${esc(t.langSwitch)}</a>
     </nav>`;
-  $("#siteFooter").innerHTML = `<span>${esc(t.footer)}</span>`;
+  $("#siteFooter").innerHTML = `<span>${esc(API_MODE === "live" ? t.footerLive : t.footer)}</span>`;
 }
 
 // ---------- Home ----------
@@ -230,10 +231,13 @@ function renderProofEmpty(lang) {
 // res: an answer from API.ask (see docs/api-contract.md)
 function renderProof(lang, res, hit) {
   const t = T[lang].ask;
+  // live mode: each passage carries `url`, the gazette PDF at its page
+  const pdf = res.passages[hit]?.url || "https://www.joradp.dz";
+  const journal = res.passages[hit]?.journal || t.journal;
   state.proof.innerHTML = `
     <div class="proof-head">
-      <div class="proof-title">${icon("gazette")}<div><h2 class="h3" style="margin:0">${esc(t.proofTitle)}</h2><span class="caption">${esc(t.journal)}</span></div></div>
-      <a class="btn btn--small" href="https://www.joradp.dz" target="_blank" rel="noopener noreferrer">${icon("external")} ${esc(t.proofOpen)}</a>
+      <div class="proof-title">${icon("gazette")}<div><h2 class="h3" style="margin:0">${esc(t.proofTitle)}</h2><span class="caption">${esc(journal)}</span></div></div>
+      <a class="btn btn--small" href="${esc(pdf)}" target="_blank" rel="noopener noreferrer">${icon("external")} ${esc(t.proofOpen)}</a>
     </div>
     <div class="proof-sheet">
       ${Object.entries(res.passages)
@@ -379,7 +383,8 @@ async function openPassage(lang, id, fix) {
   }
   dlg.innerHTML = `
     <div class="modal-head">
-      <div class="proof-title">${icon("gazette")}<div><h2 class="h3" id="modalTitle" style="margin:0">${esc(t.proofTitle)}</h2><span class="caption">${esc(t.journal)}</span></div></div>
+      <div class="proof-title">${icon("gazette")}<div><h2 class="h3" id="modalTitle" style="margin:0">${esc(t.proofTitle)}</h2><span class="caption">${esc(pas.journal || t.journal)}</span></div></div>
+      ${pas.url ? `<a class="btn btn--small" href="${esc(pas.url)}" target="_blank" rel="noopener noreferrer">${icon("external")} ${esc(t.proofOpen)}</a>` : ""}
     </div>
     <div class="proof-sheet" style="margin-top:0">
       <div class="passage is-hit"><span class="passage-ref">${esc(pas.ref)}</span>${esc(pas.text)}</div>

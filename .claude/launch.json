@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "api",
+      "runtimeExecutable": "C:\\Users\\GAMER\\Desktop\\DevFest2026\\code\\inference\\.venv\\Scripts\\python.exe",
+      "runtimeArgs": ["-X", "utf8", "-m", "uvicorn", "api.main:app", "--port", "8080"],
+      "port": 8080
+    },
+    {
+      "name": "web",
+      "runtimeExecutable": "C:\\Users\\GAMER\\Desktop\\DevFest2026\\code\\inference\\.venv\\Scripts\\python.exe",
+      "runtimeArgs": ["-m", "http.server", "8000", "--directory", "web"],
+      "port": 8000
+    }
+  ]
+}

@@ -8,6 +8,7 @@ export const T = {
     langSwitch: "عربي",
     langLabel: "Passer en arabe",
     footer: "Maquette · textes d'exemple fictifs, pas des textes juridiques. Sanad ne remplace pas un avocat.",
+    footerLive: "Réponses tirées du Journal officiel (2020-2026). Sanad ne remplace pas un avocat.",
     home: {
       h1: "Une question de droit ?\nDemande à Maître Sanad.",
       sub: "Il répond en citant le Journal officiel. Pas de source, pas de réponse.",
@@ -141,6 +142,7 @@ export const T = {
     langSwitch: "FR",
     langLabel: "Passer en français",
     footer: "نموذج تصميمي · نصوص تجريبية غير قانونية وخيالية. سند لا يُغني عن محامٍ.",
+    footerLive: "أجوبة مستخرجة من الجريدة الرسمية (2020-2026). سند لا يُغني عن محامٍ.",
     home: {
       h1: "عندك سؤال قانوني؟\nاسأل الأستاذ سند.",
       sub: "يجيبك ببساطة، ويرجع إلى المادة نفسها من الجريدة الرسمية.",

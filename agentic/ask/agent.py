@@ -205,7 +205,7 @@ async def _repair(question: str, claims: list[Claim], must: set[int], may: set[i
 
 
 # ---------------------------------------------------------------- the workflow
-async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True, n: int | None = None) -> dict:
+async def _run(state: WorkflowState, rt: Runtime, *, use_llm: bool, n: int | None) -> dict:
     b, t = state.budget, state.trace
     question = state.request
     calls = Calls(max_calls())
@@ -326,6 +326,17 @@ async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True, n: int
     if not ans.claims():                                   # every claim dropped: no source, no answer
         return await finalize(state, rt, Written(answer=C.HEADINGS[lang]["unverified"], refused=True,
                                                  info={"refusal": "all_claims_dropped"}))
+    state.artifacts["answer"] = ans.model_dump()           # the structured answer (web interface, saved result)
     result = await finalize(state, rt, Written(answer=C.render(ans, state.pool, lang)))
     result.update(confident=found.confident, best_prob=found.best_prob)
+    return result
+
+
+async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True, n: int | None = None) -> dict:
+    """The workflow (_run), plus result["view"]: the answer as the web interface expects it (agentic/ask/view.py)."""
+    from . import view
+    result = await _run(state, rt, use_llm=use_llm, n=n)
+    answer = state.artifacts.get("answer")
+    result["view"] = view.build(state.pool, state.lang or "fr", bool(result.get("refused")), answer,
+                                fallback=answer is None or bool((result.get("llm") or {}).get("fallback")))
     return result
