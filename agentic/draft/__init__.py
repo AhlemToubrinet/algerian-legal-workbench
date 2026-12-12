@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 from ..state import TaskOutput
-from . import agent
+from . import agent, tool_route   # graph.py routes Draft to tool_route: it must be loaded with the package
 from .prompts import SYSTEM_DRAFT
 
-__all__ = ["SYSTEM_DRAFT", "agent", "run"]
+__all__ = ["SYSTEM_DRAFT", "agent", "tool_route", "run"]
 
 
 async def run(brief: str, instruction: str, trace: list | None = None, task_id: str = "") -> TaskOutput:

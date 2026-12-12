@@ -101,6 +101,7 @@ STEP_TIER: dict[str, str] = {
     "analyze": STRONG,    # Check: evaluate a clause against the law
     "draft": STRONG,      # Draft: write a section
     "repair": STRONG,     # rewrite a text to fix the verifier's issues
+    "revise": STRONG,     # Check: the corrected version of the user's document
 }
 DEFAULT_TIER = STRONG     # unknown steps get the strong model (safe default)
 

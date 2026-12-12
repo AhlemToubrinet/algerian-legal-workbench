@@ -1,9 +1,8 @@
 """Budget: one deadline shared by every step of a workflow.
 
-The challenge has two limits:
-  - interactive request (UI / `run.py ask`): under 1 minute -> Budget.interactive() (55 s by default);
-  - the whole tasks.json batch: 45 minutes -> run.py keeps its 42-minute guard (rag/settings.time_budget_s),
-    and each task gets Budget.batch_task() (150 s by default, AGENT_TASK_BUDGET).
+Ask / Draft have an interactive deadline (55 s by default) and batch tasks use 150 s by default.
+Check has no workflow deadline because CPU/GPU retrieval can take longer than those limits. The batch runner
+still keeps its 42-minute overall guard.
 
 What the budget limits: whether optional steps start (can_afford), and how long model calls may run. It never
 cuts retrieval, which cannot be stopped once started (see agentic/shared/researcher.py).
@@ -40,15 +39,21 @@ class BudgetExhausted(TimeoutError):
 
 
 class Budget:
-    def __init__(self, seconds: float, clock: Callable[[], float] = time.monotonic,
+    def __init__(self, seconds: float | None, clock: Callable[[], float] = time.monotonic,
                  reserve: float = FINISH_RESERVE):
-        if seconds <= 0:
+        if seconds is not None and seconds <= 0:
             raise ValueError("a budget needs a positive number of seconds")
-        self.total = float(seconds)
-        self.reserve = min(float(reserve), self.total / 2)
+        self.unlimited = seconds is None
+        self.total = float(seconds) if seconds is not None else None
+        self.reserve = min(float(reserve), self.total / 2) if self.total is not None else 0.0
         self._clock = clock
         self._start = clock()
-        self.deadline = self._start + self.total
+        self.deadline = self._start + self.total if self.total is not None else float("inf")
+
+    @classmethod
+    def no_deadline(cls, **kw) -> "Budget":
+        """A workflow budget that does not expire (used by document Check)."""
+        return cls(None, **kw)
 
     @classmethod
     def interactive(cls, **kw) -> "Budget":
@@ -93,6 +98,8 @@ class Budget:
 
     async def run(self, aw: Awaitable[T], step: str, cap: float | None = None) -> T:
         """Await `aw` within min(cap, usable time). Raises BudgetExhausted (and cancels `aw`) on timeout."""
+        if self.unlimited and cap is None:
+            return await aw
         t = self.timeout_for(cap)
         if t <= 0:
             if asyncio.iscoroutine(aw):
@@ -106,6 +113,8 @@ class Budget:
 
     def child(self, seconds: float | None = None, fraction: float | None = None) -> "Budget":
         """A sub-budget (e.g. per clause, per section) that never ends after this one."""
+        if self.unlimited:
+            return Budget.no_deadline(clock=self._clock)
         avail = self.usable()
         want = avail if seconds is None and fraction is None else \
             (seconds if seconds is not None else avail * float(fraction))
@@ -113,5 +122,8 @@ class Budget:
         return b
 
     def as_dict(self) -> dict[str, Any]:
+        if self.unlimited:
+            return {"total_s": None, "elapsed_s": round(self.elapsed(), 2), "remaining_s": None,
+                    "unlimited": True}
         return {"total_s": round(self.total, 2), "elapsed_s": round(self.elapsed(), 2),
-                "remaining_s": round(self.remaining(), 2)}
+                "remaining_s": round(self.remaining(), 2), "unlimited": False}

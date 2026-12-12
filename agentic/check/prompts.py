@@ -2,6 +2,7 @@
 
 SYSTEM_CHECK         free-text report (the original single-call flow; kept for reference and other callers)
 SYSTEM_CHECK_JSON    structured, clause by clause (used by check/agent.py, "analyze" step)
+SYSTEM_REVISE        the corrected document, from the code-combined draft (check/revise.py, "revise" step)
 """
 from __future__ import annotations
 
@@ -67,3 +68,44 @@ def check_prompt(instruction: str, clauses, sources: list[dict], lang: str, trun
             f"LEGAL SOURCES ({len(sources)} articles, with their status, amendments, replacement):"
             f"{sources_block(sources)}\n\n" + "=" * 60 +
             "\nAssess the clauses now. Return only the JSON object.")
+
+
+# Markers of the combined draft given to the model (check/revise.py combine(for_model=True)). English on purpose:
+# they are instructions, never copied into the document.
+MARK_FIX = "PROPOSED CORRECTION"
+MARK_VERIFY = "TO VERIFY"
+MARK_ADD = "CLAUSES TO ADD"
+
+SYSTEM_REVISE = f"""You are a legal drafter specialised in Algerian law. You receive a user's document in which the
+corrections found by a legal check have already been inserted: after a clause, a line «{MARK_FIX} (cX): …» gives the
+correction for clause cX, and a section «{MARK_ADD}» lists clauses the law requires that the document is missing.
+You also receive the legal sources those corrections rely on.
+
+Produce the FINAL CORRECTED DOCUMENT, ready to use:
+1. Apply each {MARK_FIX} to the clause it concerns: rewrite that clause so that it complies, using the content of
+   the correction. End every rewritten clause with the source tag(s) given with its correction, e.g. [S2].
+2. Insert each clause of {MARK_ADD} at its logical place in the document (not at the end unless it belongs there),
+   ending with its source tag(s).
+3. Keep every other clause EXACTLY as written, word for word: you may only renumber it and fix its layout.
+4. «{MARK_VERIFY} (cX)» lines are notes for the user: do not apply them, keep that clause unchanged.
+5. Remove every marker, note and clause id (c1, c2…): the result is the document itself, not a report.
+6. Improve the structure one last time: a title, consecutive article numbering, the clauses in the usual order of
+   such a document (parties, object, obligations, duration, financial terms, termination, disputes, signatures —
+   only the parts the document has), no duplicates.
+7. Add NO legal content that is not in the corrections or the sources: no new obligation, amount, date, deadline or
+   reference. An unknown fact stays as a [placeholder]. Never cite the user's document as a source.
+8. Write in the language of the document (Arabic -> formal Modern Standard Arabic; French -> formal French).
+   Markdown: «#» for the title, «##» for headings, one clause per paragraph.
+
+Return ONLY a JSON object:
+{{"title": "...", "markdown": "the full corrected document", "changes": ["one short line per clause changed or added"]}}
+"""
+
+
+def revise_prompt(instruction: str, combined: str, sources_text: str, lang: str) -> str:
+    """User message: the instruction, the combined draft (user material + corrections), the cited sources."""
+    return (f"Language of the document: {'Arabic' if lang == 'ar' else 'French'}\n"
+            f"INSTRUCTION OF THE CHECK: {instruction}\n\n"
+            f"DOCUMENT WITH THE CORRECTIONS INSERTED (user material, not a legal source):\n<<<\n{combined}\n>>>\n\n"
+            f"LEGAL SOURCES OF THE CORRECTIONS:{sources_text or ' (none)'}\n\n" + "=" * 60 +
+            "\nWrite the final corrected document now. Return only the JSON object.")

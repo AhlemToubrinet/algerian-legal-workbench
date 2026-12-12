@@ -2,11 +2,15 @@
 
     read (tool read_document) -> guard -> split clauses (code) -> plan legal questions -> research
       -> analyze clauses ("analyze", strong model, structured: CheckReport of Findings)
-      -> validate findings (code) -> render the report -> verify -> finalize
+      -> validate findings (code)
+      -> revise (check/revise.py): combine every correction and proposition into one document (code), refine its
+         structure once ("revise", strong model), validate it (code)
+      -> render the report (findings + the corrected version) -> verify -> finalize
+      -> create_docx of the corrected version (backend tool: the file is written by code, not by the model)
 
 Baseline composition, to be improved by the Check owner (e.g. one "analyze" call per clause in parallel,
 requirement extraction per clause, a second research round for "to_verify" findings). Rules kept here:
-- the original document is only read, never modified: suggestions are text in the report;
+- the original document is only read, never modified: the corrected version is a NEW text and a NEW .docx;
 - a finding labelled non_compliant / missing without a valid source tag becomes to_verify;
 - clause_text must be the document's own words: a paraphrase is replaced by the clause text itself;
 - without the model (use_llm=False), the answer is the closest sources, quoted (as before).
@@ -26,6 +30,7 @@ from ..tools import ToolCall, ToolContext, execute
 from ..verify.citations import normalize_text
 from .clauses import split_clauses
 from .prompts import SYSTEM_CHECK_JSON, check_prompt
+from .revise import Revision, embed, revise_document
 from .schemas import CheckReport, Clause
 
 VERIFY_MIN_S = 8.0
@@ -81,7 +86,9 @@ def validate_findings(findings: list[Finding], clauses: list[Clause], pool, docu
     return out, notes
 
 
-def render_report(summary: str, findings: list[Finding], recommendations: list[str], lang: str) -> str:
+def render_report(summary: str, findings: list[Finding], recommendations: list[str], lang: str,
+                  revised: str = "") -> str:
+    """`revised`: the corrected version's section (check/revise.py embed), placed before the warning."""
     h, lab = HEAD[lang], LABELS[lang]
     lines = [h["summary"], summary.strip() or "-", "", h["findings"]]
     if not findings:
@@ -97,11 +104,26 @@ def render_report(summary: str, findings: list[Finding], recommendations: list[s
             lines.append(f"   {h['suggest']}: {f.suggestion.strip()}")
     if recommendations:
         lines += ["", h["reco"]] + [f"- {r.strip()}" for r in recommendations if r.strip()]
+    if revised:
+        lines += ["", revised]
     lines += ["", h["warn"], h["disclaimer"]]
     return "\n".join(lines)
 
 
 async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dict:
+    """The workflow (_run), plus result["view"]: the check as the web interface expects it (check/view.py)."""
+    from . import view
+    result = await _run(state, rt, use_llm=use_llm)
+    a = state.artifacts
+    result["view"] = view.build(
+        state.pool, state.lang or result.get("lang") or "fr", bool(result.get("refused")),
+        a.get("clauses") or [], a.get("findings") or [], summary=a.get("summary", ""),
+        recommendations=a.get("recommendations"), revision=a.get("revision"), files=a.get("files"),
+        fallback="findings" not in a, message=result.get("answer", "") if result.get("refused") else "")
+    return result
+
+
+async def _run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dict:
     b, t, cfg = state.budget, state.trace, rt.cfg
     state.material = await read_material(state, rt)
     text, instruction = state.material, state.request
@@ -133,8 +155,34 @@ async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dic
 
     findings, notes = validate_findings(report.findings, clauses, state.pool, text)
     state.artifacts["findings"] = [f.model_dump() for f in findings]
+    state.artifacts["summary"], state.artifacts["recommendations"] = report.summary, report.recommendations
     t.event("validate_findings", findings=len(findings), corrections=notes)
-    md = render_report(report.summary, findings, report.recommendations, state.lang)
+
+    revision = await revise_document(clauses, findings, state.pool, text, instruction, state.lang,
+                                     use_llm=use_llm, budget=b, trace=t)
+    if revision is not None:
+        state.artifacts["revision"] = {"refined": revision.refined, "title": revision.title,
+                                       "applied": revision.applied, "changes": revision.changes,
+                                       "notes": revision.notes, "markdown": revision.markdown}
+    md = render_report(report.summary, findings, report.recommendations, state.lang,
+                       revised=embed(revision, state.lang) if revision is not None else "")
     state.verification = await verify(md, state.pool, material=text, semantic=b.can_afford(VERIFY_MIN_S),
                                       budget=b, trace=t)
-    return await finalize(state, rt, Written(answer=md))
+    result = await finalize(state, rt, Written(answer=md))
+    if revision is not None and not result["refused"]:
+        await save_revision(state, rt, revision)
+        result["artifacts"] = state.artifacts
+    return result
+
+
+async def save_revision(state: WorkflowState, rt: Runtime, revision: Revision) -> None:
+    """The corrected version as a NEW .docx in outputs/documents/ (the original file is never touched).
+    A failure is recorded and never loses the report."""
+    res = await execute(ToolCall(tool="create_docx", arguments={
+        "title": revision.title, "markdown": revision.markdown, "lang": state.lang,
+        "filename": f"corrected-{state.task_id or 'document'}"}),
+        ToolContext(out_dir=rt.cfg.out_dir), allowed=["create_docx"], budget=None, trace=state.trace)
+    if res.ok:
+        state.artifacts.setdefault("files", []).append(res.output)
+    else:
+        state.add_error("create_docx", res.error or "failed")

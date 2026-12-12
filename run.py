@@ -12,7 +12,7 @@ Run it from the repository root. Other commands:
 
 Options (any command, before the command name):
     --profile hosted|local|gemini|mock   model: a profile of config/models.yaml (sets MODEL)
-    --n-sources N  --device cpu|cuda  --no-llm  -v
+    --n-sources N  --device cpu|cuda|gpu  --no-llm  -v
 Model and embeddings are chosen by environment variables (see the README, «AI gateway»):
     MODEL=hosted|local|gemini|mock    MODEL_FAST (optional)    EMBEDDING_MODEL (must match the index)
 Every other setting can also be given as an environment variable JO_<NAME> (e.g. JO_N_SOURCES=5).
