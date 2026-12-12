@@ -936,13 +936,17 @@ function articleShell(lang, a, body) {
     <div class="article">
       <span class="clause-label">${esc(a.label)}</span>
       <p>${body}</p>
-      <button class="chip chip--ref" type="button" data-open="${esc(a.passage_id)}">${icon("bookmark")} ${esc(T[lang].ask.ref)} · ${esc(a.ref)}</button>
+      ${a.passage_id ? `<button class="chip chip--ref" type="button" data-open="${esc(a.passage_id)}">${icon("bookmark")} ${esc(a.ref ? a.ref : T[lang].ask.ref)}</button>` : ""}
     </div>`;
 }
 
 // Preview: the draft is requested again every time an answer changes.
 async function renderPreview(lang) {
   const s = state.draft;
+  if (API_MODE === "live") {            // live: the agent runs once, on «Rédiger»; no preview call on every answer
+    $("#articles").innerHTML = `<p class="muted" style="margin:0">${esc(T[lang].draft.emptyPreview)}</p>`;
+    return;
+  }
   const { articles } = await API.draft(lang, s.request, { a1: s.a1, a2: s.a2 });
   if (state.draft !== s) return;
   s.articles = articles;
@@ -959,9 +963,25 @@ async function writeDraft(rid) {
   $("#draftTip").innerHTML = "";
   $("#draftDone").textContent = "";
 
-  const { articles } = await API.draft(lang, s.request, { a1: s.a1, a2: s.a2 });
+  $("#articles").innerHTML = `<div class="progress progress--busy"><span></span></div><p class="caption">${esc(D.waitLive)}</p>`;
+  let res;
+  try {
+    res = await API.draft(lang, s.request || D.brief, { a1: s.a1, a2: s.a2 });
+  } catch {
+    res = { refused: true, message: T[lang].ask.error };
+  }
   if (rid !== state.rid) return;
+  if (res.refused || !res.articles?.length) {
+    s.stage = "questions";
+    drawQuestions(lang);
+    renderStepper(lang);
+    $("#articles").innerHTML = `<p class="muted" style="margin:0">${esc(res.message || T[lang].ask.error)}</p>`;
+    return;
+  }
+  const articles = res.articles;
   s.articles = articles;
+  s.passages = res.passages || {};
+  s.file = res.file || null;
   $("#articles").innerHTML = articles.map((a) => articleShell(lang, a, "")).join("");
   const ps = [...$("#articles").querySelectorAll(".article p")];
   for (let i = 0; i < articles.length; i++) {
@@ -976,6 +996,11 @@ async function writeDraft(rid) {
   $("#draftTip").innerHTML = `<div class="tip">${esc(D.tip)}</div>`;
   $("#draftDone").textContent = D.done;
   $("#dlDraft").disabled = false;
+  const docx = s.file && API.fileURL ? API.fileURL(s.file) : null;
+  if (docx && !$("#dlDocx")) {
+    $("#dlDraft").insertAdjacentHTML("beforebegin",
+      `<a class="btn btn--small btn--primary" id="dlDocx" href="${esc(docx)}" download>${icon("download")} Word (.docx)</a>`);
+  }
 }
 
 function downloadDraft() {
@@ -1075,7 +1100,7 @@ document.addEventListener("click", (e) => {
   }
   if (checkClick(e)) return;
   const open = e.target.closest("[data-open]");
-  if (open) return openPassage(lang, open.dataset.open);
+  if (open) return openPassage(lang, open.dataset.open, undefined, state.draft?.passages?.[open.dataset.open]);
 
   const opt = e.target.closest("[data-q]");
   if (opt) {
