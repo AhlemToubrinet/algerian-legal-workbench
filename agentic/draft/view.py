@@ -25,6 +25,9 @@ from .render import HEADINGS
 _TAG = re.compile(r"\[(S\d+(?:-R)?)\](?:\([^)]*\))?")          # «[S1]» or the linked «[S1](https://…)»
 _HEAD = re.compile(r"^(#{2,3})\s+(.*\S)\s*$")
 _BOLD_TITLE = re.compile(r"^\*\*(.+?)\*\*\s*$")
+# A bold line that names an article («**ARTICLE 1 : Objet**», «**Article 2 - Durée**», «**المادة 3: ...**»): the
+# model often writes the articles like this instead of ### headings, so it starts a new article too.
+_ARTICLE = re.compile(r"^(?:article|art\.|المادة|مادة)\s*\S+", re.IGNORECASE)
 _OTHER_SECTIONS = {h for lang in HEADINGS.values() for k, h in lang.items() if k != "draft"} | {
     "## Sources", "## المصادر"}
 
@@ -43,6 +46,7 @@ def _sections(markdown: str) -> list[tuple[str, list[str]]]:
 
 def _clean(text: str) -> str:
     text = _TAG.sub("", text)
+    text = text.replace("**", "")              # bold markers: the interface shows plain text
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r" +([.,،؛])", r"\1", text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
@@ -59,6 +63,11 @@ def _blocks(lines: list[str]) -> tuple[str, list[tuple[str, str]]]:
             label, buf = m.group(2), []
             continue
         b = _BOLD_TITLE.match(line.strip())
+        if b and _ARTICLE.match(b.group(1).strip()):
+            if label is not None or "".join(buf).strip():
+                blocks.append((label or "", "\n".join(buf)))
+            label, buf = b.group(1).strip().rstrip(":").strip(), []
+            continue
         if b and not title and label is None and not "".join(buf).strip():
             title = b.group(1)
             continue
