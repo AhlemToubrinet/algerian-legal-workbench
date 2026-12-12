@@ -879,6 +879,7 @@ function checkClick(e) {
 }
 
 // ---------- Draft ----------
+const LIVE_DRAFT = API_MODE === "live"; // live drafts: no CDD questions, title and refs from the API
 const STEP_STATES = {
   request: ["current", "todo", "todo"],
   questions: ["done", "current", "todo"],
@@ -888,7 +889,7 @@ const STEP_STATES = {
 
 function renderDraft(lang) {
   const D = T[lang].draft;
-  state.draft = { a1: null, a2: null, stage: "request", request: "", articles: [], passages: {}, draftId: null, revisions: [] };
+  state.draft = { a1: null, a2: null, stage: "request", request: "", articles: [], passages: {}, draftId: null, revisions: [], title: "" };
   if (API_MODE === "live") API.newConversation("draft");
   $("#app").innerHTML = `
   <section class="page-enter">
@@ -896,13 +897,13 @@ function renderDraft(lang) {
     <div class="draft-layout">
       <div id="draftLeft"></div>
       <aside class="card preview" id="preview">
-        <span class="label">${esc(D.previewLabel)}</span>
-        <h2 class="preview-title">${esc(D.previewTitle)}</h2>
+        <span class="label">${esc(LIVE_DRAFT ? (lang === "ar" ? "معاينة" : "Aperçu") : D.previewLabel)}</span>
+        <h2 class="preview-title">${esc(LIVE_DRAFT ? D.steps[2] : D.previewTitle)}</h2>
         <div id="articles"></div>
         <div id="draftTip"></div>
         <div class="preview-foot">
           <span class="caption" id="draftDone"></span>
-          <a class="btn btn--primary btn--small" id="dlDocx" href="#" download hidden>${icon("download")} ${esc(HX[lang].docx)}</a>
+          <a class="btn btn--primary btn--small" id="dlDocx" href="#" download style="display:none">${icon("download")} ${esc(HX[lang].docx)}</a>
           <button class="btn btn--small" id="dlDraft" type="button" disabled>${icon("download")} ${esc(D.downloadPdf)}</button>
         </div>
       </aside>
@@ -912,7 +913,8 @@ function renderDraft(lang) {
 }
 
 function renderStepper(lang) {
-  const steps = T[lang].draft.steps;
+  const T0 = T[lang].draft.steps;
+  const steps = LIVE_DRAFT ? [T0[0], lang === "ar" ? "البحث في النصوص" : "Recherche des textes", T0[2]] : T0;
   const st = STEP_STATES[state.draft.stage];
   $("#stepper").innerHTML = steps
     .map((s, i) => {
@@ -944,6 +946,8 @@ function renderDraftStage(lang) {
     $("#requestForm").addEventListener("submit", (e) => {
       e.preventDefault();
       s.request = $("#reqText").value.trim();
+      if (!s.request) return;
+      if (LIVE_DRAFT) return writeDraft(state.rid);
       s.stage = "questions";
       renderDraftStage(lang);
     });
@@ -971,8 +975,8 @@ function drawQuestions(lang) {
     <div class="msg" style="margin-top:22px">
       <div class="msg-avatar">${mascotHTML(done ? "happy" : "thinking", { anim: done ? "happy" : "think" })}</div>
       <div class="card card--flat">
-        <p class="h3" style="margin-bottom:4px">${esc(done ? D.done : D.askIntro)}</p>
-        ${[["a1", D.q1], ["a2", D.q2]]
+        <p class="h3" style="margin-bottom:4px">${esc(done ? D.done : LIVE_DRAFT ? D.writing : D.askIntro)}</p>
+        ${LIVE_DRAFT ? (busy ? `<p class="muted" style="margin:6px 0 0">${esc(lang === "ar" ? "يبحث سند في الجريدة الرسمية ثم يكتب. قد يستغرق ذلك بضع دقائق." : "Sanad cherche dans le Journal officiel puis rédige. Cela peut prendre quelques minutes.")}</p>` : "") : [["a1", D.q1], ["a2", D.q2]]
           .map(
             ([k, q]) => `
           <div class="q-block">
@@ -985,7 +989,7 @@ function drawQuestions(lang) {
           </div>`
           )
           .join("")}
-        <div style="margin-top:22px">
+        <div style="margin-top:22px" ${LIVE_DRAFT ? "hidden" : ""}>
           <button class="btn btn--primary" id="writeBtn" type="button" ${!s.a1 || !s.a2 || busy ? "disabled" : ""}>${esc(busy ? D.writing : D.write)}</button>
         </div>
       </div>
@@ -997,7 +1001,7 @@ function articleShell(lang, a, body) {
     <div class="article">
       <span class="clause-label">${esc(a.label)}</span>
       <p>${body}</p>
-      ${a.passage_id ? `<button class="chip chip--ref" type="button" data-open="${esc(a.passage_id)}">${icon("bookmark")} ${esc(T[lang].ask.ref)} · ${esc(a.ref)}</button>` : ""}
+      ${a.passage_id ? `<button class="chip chip--ref" type="button" data-open="${esc(a.passage_id)}">${icon("bookmark")} ${LIVE_DRAFT ? "" : esc(T[lang].ask.ref) + " · "}${esc(a.ref)}</button>` : ""}
     </div>`;
 }
 
@@ -1024,7 +1028,7 @@ async function writeDraft(rid) {
 
   let res;
   try {
-    res = await API.draft(lang, s.request, { a1: s.a1, a2: s.a2 });
+    res = await API.draft(lang, s.request, LIVE_DRAFT ? {} : { a1: s.a1, a2: s.a2 });
   } catch {
     res = { refused: true, message: T[lang].ask.error, articles: [] };
   }
@@ -1058,8 +1062,13 @@ function applyDraft(s, res) {
   const dl = document.getElementById("dlDocx");
   const url = s.file && API.fileURL ? API.fileURL(s.file) : null;
   if (dl) {
-    dl.hidden = !url;
+    dl.style.display = url ? "" : "none";
     if (url) dl.href = url;
+  }
+  if (res && res.title) {
+    s.title = res.title;
+    const h = document.querySelector("#preview .preview-title");
+    if (h) h.textContent = res.title;
   }
   s.message = (res && res.message) || "";
 }
@@ -1104,8 +1113,9 @@ function downloadDraft() {
   const lang = state.lang;
   const s = state.draft;
   const D = T[lang].draft;
-  const body = `<h1>${esc(D.previewTitle)}</h1>` + s.articles.map((a) => `<h2>${esc(a.label)}</h2><p>${fillHTML(a.text)}</p>`).join("");
-  printPDF(lang, D.previewTitle, body);
+  const title = s.title || D.previewTitle;
+  const body = `<h1>${esc(title)}</h1>` + s.articles.map((a) => `<h2>${esc(a.label)}</h2><p>${fillHTML(a.text)}</p>`).join("");
+  printPDF(lang, title, body);
 }
 
 // ---------- About ----------
