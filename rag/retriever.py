@@ -28,8 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from gateway import aembed
-from gateway.config import RERANK_MODEL
-from .settings import normalize_device
+from gateway.config import RERANK_MODEL, resolve_device
 
 COLLECTION = {"ar": "jo_ar", "fr": "jo_fr"}
 
@@ -150,17 +149,8 @@ class Searcher:
         self.until = until                        # texts of issues published after this date are never used
         self.replacement_shortlist = replacement_shortlist
         self._scope = {}
-        self.device = normalize_device(device) or ("cuda" if torch.cuda.is_available() else "cpu")
-        if self.device.startswith("cuda"):
-            try:
-                torch.empty(1, device=self.device)
-            except Exception as e:
-                raise RuntimeError(
-                    f"CUDA was selected ({self.device}) but PyTorch could not initialize the GPU "
-                    f"(torch {torch.__version__}, CUDA runtime {torch.version.cuda}). "
-                    "Check for a busy GPU and update the NVIDIA driver to a version compatible with "
-                    "the installed PyTorch CUDA build; `torch.cuda.is_available()` alone is not enough."
-                ) from e
+        # one device for the reranker and the embedding model (gateway.config.resolve_device): GPU by default
+        self.device = resolve_device(device or None)
         self.db = sqlite3.connect(f"file:{Path(db_path).resolve().as_posix()}?mode=ro&immutable=1", uri=True,
                                   check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -168,7 +158,7 @@ class Searcher:
         self.cols = {lang: self.client.get_collection(name) for lang, name in COLLECTION.items()}
         self._check_embedding_dimension()
         self.reranker = CrossEncoder(rerank_model, device=self.device, max_length=rerank_max_length)
-        if self.device == "cuda" and _fast_fp16(torch):
+        if self.device.startswith("cuda") and _fast_fp16(torch):
             self.reranker.model.half()
         # raw scores: the activation argument changed name across sentence-transformers versions
         params = inspect.signature(self.reranker.predict).parameters

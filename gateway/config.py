@@ -132,9 +132,58 @@ def embedding_model() -> str:
     return os.environ.get("EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL
 
 
+def normalize_device(device: str | None) -> str:
+    """'' (auto), 'cpu', 'cuda', 'cuda:1'. The common `gpu` spelling is accepted for `cuda`."""
+    value = (device or "").strip().lower()
+    if value == "gpu":
+        return "cuda"
+    if value.startswith("gpu:"):
+        return "cuda:" + value.split(":", 1)[1]
+    return value
+
+
 def device() -> str:
-    """'' means: cuda when available, else cpu (JO_DEVICE overrides, as before)."""
-    return os.environ.get("JO_DEVICE", "")
+    """The requested device as written: '' means auto (JO_DEVICE overrides, as before)."""
+    return normalize_device(os.environ.get("JO_DEVICE", ""))
+
+
+_resolved: dict[str, str] = {}
+
+
+def resolve_device(requested: str | None = None) -> str:
+    """The device the local models (embedding + reranker) run on, the same for Ask, Check and Draft.
+
+    requested (or JO_DEVICE): 'cuda' / 'gpu' -> the GPU, and a clear error when PyTorch cannot start it;
+    'cpu' -> the CPU; '' (auto, the default) -> the GPU when it really works, else the CPU with a warning.
+    `torch.cuda.is_available()` alone is not enough: a torch CUDA build newer than the driver passes it and
+    then fails on the first tensor, so a tiny tensor is allocated to check."""
+    want = normalize_device(requested if requested is not None else os.environ.get("JO_DEVICE", ""))
+    if want in _resolved:
+        return _resolved[want]
+    if want == "cpu":
+        return _resolved.setdefault(want, "cpu")
+    import logging
+
+    import torch
+    target = want or "cuda"
+    error = None
+    if torch.cuda.is_available():
+        try:
+            torch.empty(1, device=target)
+        except Exception as e:                      # driver too old for this torch build, GPU busy...
+            error = e
+    else:
+        error = RuntimeError("torch.cuda.is_available() is False (CPU-only torch, or no NVIDIA driver)")
+    if error is None:
+        return _resolved.setdefault(want, target)
+    if want:
+        raise RuntimeError(
+            f"JO_DEVICE={want} but PyTorch could not start the GPU (torch {torch.__version__}, CUDA build "
+            f"{torch.version.cuda}): {error}. Install a torch build your driver supports (RUN.md, section 3), "
+            "update the NVIDIA driver, or set JO_DEVICE=cpu.") from error
+    logging.getLogger("gateway").warning("no usable GPU (%s): the local models run on the CPU, which is slower. "
+                                         "See RUN.md, section 3.", str(error).splitlines()[0])
+    return _resolved.setdefault(want, "cpu")
 
 
 def cache_dir() -> Path:

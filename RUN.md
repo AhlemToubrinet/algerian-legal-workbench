@@ -75,8 +75,18 @@ Install **torch first**, for your machine:
 # CPU only (works everywhere):
 python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
 
-# or NVIDIA GPU, CUDA 12.6:
+# or NVIDIA GPU, CUDA 12.6 (needs an NVIDIA driver >= 560):
 # python -m pip install torch --index-url https://download.pytorch.org/whl/cu126
+
+# or NVIDIA GPU with an older driver (e.g. 53x / 55x, CUDA <= 12.2): the CUDA 11.8 build
+# python -m pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu118
+```
+
+Check which CUDA your driver supports with `nvidia-smi` (top right, «CUDA Version»). The torch build must not
+be newer than it. Test the GPU with:
+
+```powershell
+.\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.ones(1, device='cuda'))"
 ```
 
 Then the pinned packages:
@@ -143,7 +153,7 @@ Other settings (all optional):
 | `LLM_CACHE` | `.llm_cache/` | where answers are cached |
 | `LLM_CONCURRENCY` | `8` | parallel model calls |
 | `TASK_TIMEOUT` | `240` | seconds per model call |
-| `JO_DEVICE` | auto | `cpu` or `cuda` (`gpu` is also accepted) for the embedding and reranking models |
+| `JO_DEVICE` | auto | device of the embedding and reranking models, for Ask, Check and Draft: empty = GPU when it works, else CPU with a warning; `cuda` (or `gpu`) = GPU only, with a clear error if it cannot start; `cpu` |
 
 ### Local model with Ollama
 
@@ -270,6 +280,7 @@ The rest of the code imports only from `gateway`. The reranker
 | `set AIGRID_API_KEY in the environment or in .env` | key missing for the chosen `MODEL` | add it to `.env` |
 | `LLM failed after 3 attempts` | the endpoint is down, or Ollama is not running | `ollama serve`, or check the network |
 | `UnicodeEncodeError` in the console | Windows console encoding | `$env:PYTHONUTF8 = "1"` |
+| `CUDA error: CUDA-capable device(s) is/are busy or unavailable` | the torch CUDA build is newer than the driver supports | install the cu118 build (section 3), update the NVIDIA driver, or `$env:JO_DEVICE = 'cpu'` |
 | Very slow answers | CPU-only machine | use a GPU, or `$env:MODEL="hosted"` |
 
 ---

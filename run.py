@@ -217,6 +217,8 @@ def main(argv=None):
 
     if args.profile:
         os.environ["MODEL"] = args.profile          # the one setting that picks the model (see the gateway)
+    if args.device:
+        os.environ["JO_DEVICE"] = args.device       # the embedding model (gateway) reads it too: one device
     cfg = Settings.from_env(n_sources=args.n_sources, device=args.device)
     setup_logging(cfg.out_dir, args.verbose)
     {"batch": cmd_batch, "ask": cmd_ask, "context": cmd_context, "check": cmd_check}[args.cmd](args, cfg)

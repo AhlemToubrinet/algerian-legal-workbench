@@ -11,6 +11,8 @@ import os
 from dataclasses import dataclass, fields
 from pathlib import Path
 
+from gateway.config import normalize_device  # noqa: F401 (one definition: `gpu` -> `cuda`)
+
 ROOT = Path(__file__).resolve().parent.parent          # repository root
 
 
@@ -71,13 +73,3 @@ def _cast(default, raw):
     if isinstance(default, Path):
         return Path(raw)
     return raw
-
-
-def normalize_device(device: str | None) -> str:
-    """Accept the common `gpu` spelling while PyTorch uses `cuda`."""
-    value = (device or "").strip().lower()
-    if value == "gpu":
-        return "cuda"
-    if value.startswith("gpu:"):
-        return "cuda:" + value.split(":", 1)[1]
-    return value

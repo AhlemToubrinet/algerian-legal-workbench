@@ -37,12 +37,11 @@ def _resolve(model: str | None) -> str:
 def _load(name: str):
     """The sentence-transformers model, loaded once per process (half precision on cuda, as before)."""
     if name not in _models:
-        import torch
         from sentence_transformers import SentenceTransformer
 
-        device = config.device() or ("cuda" if torch.cuda.is_available() else "cpu")
+        device = config.resolve_device()               # same device as the reranker (rag/retriever.py)
         model = SentenceTransformer(name, device=device)
-        if device == "cuda":
+        if device.startswith("cuda"):
             model.half()
         _models[name] = model
         log.info("embedding model %s on %s", name, device)
