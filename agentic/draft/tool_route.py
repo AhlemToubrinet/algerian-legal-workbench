@@ -272,6 +272,8 @@ async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dic
         plan = execute_plan(out, doc_type, state.lang, state.pool, library)
     except DraftPlanError as e:
         return await _fallback(state, rt, f"{type(e).__name__}: {e}", use_llm)
+    except Exception as e:                    # never lose the draft: any other failure goes to the prose route
+        return await _fallback(state, rt, f"error in tool route: {type(e).__name__}: {e}", use_llm)
 
     t.event("draft_tools", tool_calls=plan.tool_calls, sections=len(plan.sections), clauses=len(plan.clauses()),
             missing=len(plan.missing_fields), llm_calls=llm.calls)

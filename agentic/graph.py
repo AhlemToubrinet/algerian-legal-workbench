@@ -48,8 +48,9 @@ def new_state(task: dict, base_dir: str | Path = ".", budget: Budget | None = No
 
 
 def _feature(kind: str):
-    from . import ask, check, draft
-    return {"ask": ask.agent, "check": check.agent, "draft": draft.tool_route}[KIND_TO_FEATURE[kind]]
+    from . import ask, check
+    from .draft import tool_route      # import the submodule: agentic.draft does not import it itself
+    return {"ask": ask.agent, "check": check.agent, "draft": tool_route}[KIND_TO_FEATURE[kind]]
 
 
 def error_result(state: WorkflowState, error: BaseException) -> dict:
