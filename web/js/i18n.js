@@ -164,8 +164,7 @@ export const T = {
       continueBtn: "Continuer",
       editBtn: "Modifier ma demande",
       emptyPreview: "Ton document apparaîtra ici, article par article.",
-      downloadPdf: "Télécharger en PDF",
-      waitLive: "Sanad cherche les textes et rédige ton document… (1 à 2 minutes)"
+      downloadPdf: "Télécharger en PDF"
     },
     about: {
       title: "À propos de Sanad",
@@ -343,8 +342,7 @@ export const T = {
       continueBtn: "متابعة",
       editBtn: "تعديل طلبي",
       emptyPreview: "ستظهر وثيقتك هنا، مادة مادة.",
-      downloadPdf: "تنزيل PDF",
-      waitLive: "يبحث سند في النصوص ويصوغ وثيقتك… (من دقيقة إلى دقيقتين)"
+      downloadPdf: "تنزيل PDF"
     },
     about: {
       title: "حول سند",

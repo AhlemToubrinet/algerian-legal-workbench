@@ -1,7 +1,7 @@
-import { T } from "./i18n.js";
-import { TOPICS, matchTopic } from "./data.js";
-import * as API from "./api.js";
-import { API_MODE } from "./config.js";
+import { T } from "./i18n.js?v=6";
+import { TOPICS, matchTopic } from "./data.js?v=6";
+import * as API from "./api.js?v=6";
+import { API_MODE } from "./config.js?v=6";
 
 // ---------- State & helpers ----------
 const MOODS = ["body", "happy", "thinking", "found", "sorry"];
@@ -997,14 +997,14 @@ function articleShell(lang, a, body) {
     <div class="article">
       <span class="clause-label">${esc(a.label)}</span>
       <p>${body}</p>
-      <button class="chip chip--ref" type="button" data-open="${esc(a.passage_id)}">${icon("bookmark")} ${esc(T[lang].ask.ref)} · ${esc(a.ref)}</button>
+      ${a.passage_id ? `<button class="chip chip--ref" type="button" data-open="${esc(a.passage_id)}">${icon("bookmark")} ${esc(T[lang].ask.ref)} · ${esc(a.ref)}</button>` : ""}
     </div>`;
 }
 
 // Preview: the draft is requested again every time an answer changes.
 async function renderPreview(lang) {
   const s = state.draft;
-  const { articles } = await API.draft(lang, s.request, { a1: s.a1, a2: s.a2 });
+  const res = await API.draft(lang, s.request, { a1: s.a1, a2: s.a2 });
   if (state.draft !== s) return;
   applyDraft(s, res);
   const articles = s.articles;
@@ -1022,11 +1022,16 @@ async function writeDraft(rid) {
   $("#draftTip").innerHTML = "";
   $("#draftDone").textContent = "";
 
-  const { articles } = await API.draft(lang, s.request, { a1: s.a1, a2: s.a2 });
+  let res;
+  try {
+    res = await API.draft(lang, s.request, { a1: s.a1, a2: s.a2 });
+  } catch {
+    res = { refused: true, message: T[lang].ask.error, articles: [] };
+  }
   if (rid !== state.rid) return;
+  applyDraft(s, res);
+  const articles = s.articles;
   s.articles = articles;
-  s.passages = res.passages || {};
-  s.file = res.file || null;
   $("#articles").innerHTML = articles.map((a) => articleShell(lang, a, "")).join("");
   const ps = [...$("#articles").querySelectorAll(".article p")];
   for (let i = 0; i < articles.length; i++) {
@@ -1041,6 +1046,58 @@ async function writeDraft(rid) {
   $("#draftTip").innerHTML = `<div class="tip">${esc(D.tip)}</div>`;
   $("#draftDone").textContent = D.done;
   $("#dlDraft").disabled = false;
+  if (!s.articles.length) $("#articles").innerHTML = `<p class="muted">${esc(s.message || HX[lang].noArticles)}</p>`;
+  renderFollowUp(lang);
+}
+
+function applyDraft(s, res) {
+  s.articles = (res && res.articles) || [];
+  s.passages = { ...(s.passages || {}), ...((res && res.passages) || {}) };
+  if (res && res.draft_id) s.draftId = res.draft_id;
+  if (res && res.file) s.file = res.file;
+  const dl = document.getElementById("dlDocx");
+  const url = s.file && API.fileURL ? API.fileURL(s.file) : null;
+  if (dl) {
+    dl.hidden = !url;
+    if (url) dl.href = url;
+  }
+  s.message = (res && res.message) || "";
+}
+
+// Follow-up on a finished draft (live mode, tool-route drafts): POST /draft/{id}/revise.
+function renderFollowUp(lang) {
+  const s = state.draft;
+  const H = HX[lang];
+  if (API_MODE !== "live" || !s || !s.draftId) return;
+  const box = el(`<form class="card card--flat" id="reviseForm" style="margin-top:14px">
+      <span class="label">${esc(H.revise)}</span>
+      ${s.revisions.length ? `<p class="caption" style="margin:6px 0 2px">${esc(H.applied)}</p><ul class="muted" style="margin:0 0 8px">${s.revisions.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
+      <textarea class="textarea" id="reviseText" rows="2" placeholder="${esc(H.revisePh)}"></textarea>
+      <button class="btn btn--small btn--primary" type="submit" style="margin-top:8px">${esc(H.reviseBtn)}</button>
+    </form>`);
+  $("#draftTip").append(box);
+  box.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const v = $("#reviseText").value.trim();
+    if (!v) return;
+    const btn = box.querySelector("button");
+    btn.disabled = true;
+    btn.textContent = H.revising;
+    let res;
+    try {
+      res = await API.reviseDraft(lang, s.draftId, v);
+    } catch {
+      btn.disabled = false;
+      btn.textContent = T[lang].ask.error;
+      return;
+    }
+    if (state.draft !== s) return;
+    applyDraft(s, res);
+    s.revisions.push(v);
+    $("#articles").innerHTML = s.articles.map((a) => articleShell(lang, a, fillHTML(a.text))).join("");
+    $("#draftTip").innerHTML = `<div class="tip">${esc(T[lang].draft.tip)}</div>`;
+    renderFollowUp(lang);
+  });
 }
 
 function downloadDraft() {
@@ -1149,7 +1206,7 @@ document.addEventListener("click", (e) => {
     return render();
   }
   const open = e.target.closest("[data-open]");
-  if (open) return openPassage(lang, open.dataset.open);
+  if (open) return openPassage(lang, open.dataset.open, null, state.draft?.passages?.[open.dataset.open]);
 
   const opt = e.target.closest("[data-q]");
   if (opt) {

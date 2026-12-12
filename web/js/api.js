@@ -1,9 +1,9 @@
 // The only place where the interface gets answers.
 // In "mock" mode the demo data is used. In "live" mode the calls go to the API
 // described in docs/api-contract.md. The screens never know which one is active.
-import { T } from "./i18n.js";
-import { TOPICS, matchTopic, buildDraft, PASSAGES, FIXED_TEXT } from "./data.js";
-import { API_MODE, API_BASE } from "./config.js";
+import { T } from "./i18n.js?v=6";
+import { TOPICS, matchTopic, buildDraft, PASSAGES, FIXED_TEXT } from "./data.js?v=6";
+import { API_MODE, API_BASE } from "./config.js?v=6";
 
 const live = API_MODE === "live";
 

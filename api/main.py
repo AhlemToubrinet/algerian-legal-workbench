@@ -5,7 +5,6 @@ Serve the interface:      python -m http.server 8000 --directory web    ->  http
 
 POST /ask runs the same thing as `python run.py ask "..."` (agentic.Pipeline.ask) and returns its result in the
 shape the interface expects (built by agentic/ask/view.py).
-POST /draft runs agentic.Pipeline.draft_brief on the request and the interface's answers (draft_view).
 POST /check saves the uploaded file under outputs/uploads/, runs agentic.Pipeline.check_document on it and returns
 the view built by agentic/check/view.py; GET /files/{name} serves the corrected .docx it wrote.
 POST /draft runs agentic.Pipeline on a brief (the request plus the interface's answers) and returns the view built

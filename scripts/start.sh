@@ -13,7 +13,7 @@ PY="$ROOT/.venv/bin/python"
 
 "$PY" -m uvicorn api.main:app --port 8080 &
 API=$!
-"$PY" -m http.server 8000 --directory web >/dev/null 2>&1 &
+"$PY" web/serve.py >/dev/null 2>&1 &
 WEB=$!
 trap 'kill $API $WEB 2>/dev/null' EXIT INT TERM
 

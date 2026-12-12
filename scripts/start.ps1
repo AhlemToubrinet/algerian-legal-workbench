@@ -23,7 +23,7 @@ else {
 if (Test-Port 8000) { Write-Host "frontend: already running on port 8000" }
 else {
     Start-Process powershell -WorkingDirectory $Root -ArgumentList "-NoExit", "-Command",
-        "`$host.UI.RawUI.WindowTitle = 'Sanad frontend (8000)'; & '$Py' -m http.server 8000 --directory web"
+        "`$host.UI.RawUI.WindowTitle = 'Sanad frontend (8000)'; & '$Py' web\serve.py"
     Write-Host "frontend: starting on http://localhost:8000"
 }
 

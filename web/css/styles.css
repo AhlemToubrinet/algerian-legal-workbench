@@ -1,4 +1,6 @@
 /* Sanad design tokens — from the approved Figma design system (v3) */
+[hidden] { display: none !important; }
+
 :root {
   --ink: #24160D;
   --ink-600: #6B5444;
