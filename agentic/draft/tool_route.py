@@ -26,6 +26,7 @@ from typing import Iterable
 
 from rag.retriever import detect_lang
 
+from ..budget import Budget
 from ..runtime import Runtime
 from ..shared import finalize, guard, make_plan, refuse, research, verify, write_structured
 from ..shared.writer import Written
@@ -239,6 +240,54 @@ async def _critic(state: WorkflowState, rt: Runtime) -> None:
 
 # ---------------------------------------------------------------- the route
 async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dict:
+    """The route (see the module docstring). The result also carries `view`, the draft as the web interface
+    reads it (agentic/draft/view.py), whichever route answered."""
+    return _with_view(state, await _run(state, rt, use_llm=use_llm))
+
+
+def _with_view(state: WorkflowState, result: dict) -> dict:
+    from . import view
+    try:
+        result["view"] = view.from_state(state, result)
+    except Exception as e:                    # the view is for display: never lose the draft over it
+        state.add_error("draft_view", e)
+        result["view"] = {"refused": True, "message": result.get("answer", ""), "articles": []}
+    return result
+
+
+def draft_budget(state: WorkflowState) -> Budget:
+    """The draft's own budget: at least C.DRAFT_TIME_BUDGET_S from the start of the request (the interactive budget
+    is sized for Ask; see tool_config.py). An unlimited or larger budget is kept as it is."""
+    b = state.budget
+    if b is None or b.unlimited:
+        return b
+    if C.DRAFT_TIME_BUDGET_S is None:              # the default: no time limit, like Check
+        return Budget.no_deadline()
+    if b.total >= C.DRAFT_TIME_BUDGET_S:
+        return b
+    return Budget(max(1.0, C.DRAFT_TIME_BUDGET_S - b.elapsed()))
+
+
+def query_limit(budget: Budget) -> int:
+    """How many searches fit and still leave C.PLAN_RESERVE_S for draft.plan and verify (at least
+    C.MIN_RESEARCH_QUERIES, at most C.MAX_RESEARCH_QUERIES). Searches cannot be stopped once started."""
+    if budget is None or budget.unlimited:
+        return C.MAX_RESEARCH_QUERIES
+    n = int((budget.usable() - C.PLAN_RESERVE_S) // C.SECONDS_PER_QUERY)
+    return max(C.MIN_RESEARCH_QUERIES, min(C.MAX_RESEARCH_QUERIES, n))
+
+
+def plan_cap(budget: Budget) -> float:
+    """The cap of the draft.plan / draft.revise model call: in effect none (one day) when the draft has no time
+    limit. Not None: shared within() turns None into CAPS["plan"], 15 s."""
+    return NO_CAP_S if budget is None or budget.unlimited else C.DRAFT_PLAN_CAP_S
+
+
+NO_CAP_S = 24 * 3600.0
+
+
+async def _run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dict:
+    state.budget = draft_budget(state)
     b, t, cfg = state.budget, state.trace, rt.cfg
     brief, instruction = state.material or "", state.request or ""
     llm = LLMCounter(t)
@@ -270,8 +319,10 @@ async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dic
         state.plan = await make_plan("brief", instruction, brief, state.lang, max_queries=cfg.max_queries,
                                      budget=b, trace=t, use_llm=True)
         state.pool = rt.new_pool(state.lang)
-        await research(research_queries(templates, state.plan.queries), state.pool, rt, per_query=cfg.per_query,
-                       max_new=C.MAX_POOL_SOURCES, budget=b, trace=t)
+        limit = query_limit(b)
+        t.event("draft_research", queries=limit, seconds_left=round(b.remaining(), 1))
+        await research(research_queries(templates, state.plan.queries, limit), state.pool, rt,
+                       per_query=cfg.per_query, max_new=C.MAX_POOL_SOURCES, budget=b, trace=t)
         if not state.sources:
             return await finalize(state, rt, Written())
 
@@ -279,7 +330,7 @@ async def run(state: WorkflowState, rt: Runtime, *, use_llm: bool = True) -> dic
         out = await write_structured("draft.plan", DRAFT_PLAN,
                                      draft_plan_prompt(instruction, brief, templates, state.pool.prompt_block(),
                                                        state.lang), PlanOut, budget=b, trace=t,
-                                     cap=C.DRAFT_PLAN_CAP_S)
+                                     cap=plan_cap(b))
         if out is None or not out.sections:
             return await _fallback(state, rt, "plan builder returned no plan", use_llm, late=True)
         plan = execute_plan(out, doc_type, state.lang, state.pool, library)
@@ -393,6 +444,11 @@ async def _keep(state: WorkflowState, rt: Runtime, reason: str, **extra) -> dict
 
 
 async def revise(state: WorkflowState, rt: Runtime, instruction: str, *, use_llm: bool = True) -> dict:
+    """See _revise; the result carries `view` as in run()."""
+    return _with_view(state, await _revise(state, rt, instruction, use_llm=use_llm))
+
+
+async def _revise(state: WorkflowState, rt: Runtime, instruction: str, *, use_llm: bool = True) -> dict:
     """Follow-up instruction on a draft this route produced ("add a confidentiality clause", "the area is 8 000 m²").
 
     One model call ("draft.revise", REVISE_PLAN) returns the WHOLE updated plan; code checks it (enforce_revision),
@@ -402,6 +458,7 @@ async def revise(state: WorkflowState, rt: Runtime, instruction: str, *, use_llm
     prev = state.artifacts.get("document_plan")
     if not prev or state.pool is None or not state.artifacts.get("rendered"):
         raise ValueError("revise() needs the state of a finished tool-route draft (document_plan, pool, rendered)")
+    state.budget = draft_budget(state)                # no time limit by default, as in run()
     b, t = state.budget, state.trace
     lang = prev.get("language") or state.lang
     doc_type = prev.get("doc_type") or state.artifacts.get("doc_type", "unknown")
@@ -416,7 +473,7 @@ async def revise(state: WorkflowState, rt: Runtime, instruction: str, *, use_llm
         current = json.dumps(old.model_dump(), ensure_ascii=False, indent=1)
         new = await write_structured("draft.revise", REVISE_PLAN,
                                      revise_plan_prompt(current, instruction, templates, state.pool.prompt_block(),
-                                                        lang), PlanOut, budget=b, trace=t, cap=C.DRAFT_PLAN_CAP_S)
+                                                        lang), PlanOut, budget=b, trace=t, cap=plan_cap(b))
         if new is None or not new.sections:
             return await _keep(state, rt, "revision returned no plan")
         new, diff = enforce_revision(old, new)

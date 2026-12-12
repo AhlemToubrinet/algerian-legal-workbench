@@ -170,3 +170,11 @@ def test_unsupported_verdicts_map_to_clauses():
         ClaimVerdict(claim="1. Décret fictif n° 90-001, Art. 5 [S1]", tags=["S1"], verdict="supported")], issues=[])
     assert unsupported_clauses(report, texts) == ["c2"]
     assert unsupported_clauses(VerifyReport(cited=[], verdicts=[], issues=[]), texts) == []
+
+
+def test_text_tidying_unit_duplicate_word_and_elision():
+    from agentic.draft.render import _BARE_NUMBER, _ELIDE_DE, _FIRST_WORD
+    assert _BARE_NUMBER.fullmatch("3000") and _BARE_NUMBER.fullmatch("8 000") and not _BARE_NUMBER.fullmatch("8 000 m²")
+    assert _ELIDE_DE.sub(r"\1'", "wilaya de Alger, superficie de 8 000") == "wilaya d'Alger, superficie de 8 000"
+    assert _ELIDE_DE.sub(r"\1'", "situé dans [À COMPLÉTER : zone], wilaya de Blida") == "situé dans [À COMPLÉTER : zone], wilaya de Blida"
+    assert _FIRST_WORD.match(" emplois. Ces").group(1) == "emplois"

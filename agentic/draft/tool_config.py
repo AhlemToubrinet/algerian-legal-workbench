@@ -13,6 +13,7 @@ Limits (why each value):
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 MAX_SECTIONS_PER_DOC = 12
@@ -31,6 +32,17 @@ MAX_POOL_SOURCES = 10          # sources given to the plan builder (shared resea
 VERIFY_MIN_S = 8.0             # the semantic part of verify runs only when this much time is left
 DRAFT_PLAN_CAP_S = 40.0        # own cap for "draft.plan"; without it the step inherits the shared "plan" cap (15 s)
 PROSE_FALLBACK_MIN_S = 90.0    # a full prose run (guard, plan, 4-7 CPU searches, writing); below it, no restart
+
+# Time of one draft. The interactive budget (AGENT_TIME_BUDGET, 55 s) is sized for Ask; a draft runs the guard, the
+# planner, several searches and a structured plan call, and on the CPU one search takes ~15 s. With 55 s the searches
+# spent the whole budget and draft.plan started with 0 s left (every tool-route brief ended as sources_only, see
+# docs/DRAFT_ROUTE.md, "Diagnosis of the sources_only fallback"). A draft gets at least DRAFT_TIME_BUDGET_S, and the
+# number of searches is cut so that PLAN_RESERVE_S stays for draft.plan + verify.
+# No time limit by default, like Check (Budget.no_deadline()); DRAFT_TIME_BUDGET=<seconds> sets one.
+DRAFT_TIME_BUDGET_S = float(os.environ["DRAFT_TIME_BUDGET"]) if os.environ.get("DRAFT_TIME_BUDGET") else None
+SECONDS_PER_QUERY = float(os.environ.get("DRAFT_SECONDS_PER_QUERY") or 15.0)   # ~2 s on a GPU: set it lower there
+PLAN_RESERVE_S = DRAFT_PLAN_CAP_S + VERIFY_MIN_S + 10.0                        # draft.plan, verify, render + finalize
+MIN_RESEARCH_QUERIES = 2       # the first grounding queries of the templates (the articles their clauses cite)
 
 CLAUSES_PATH = Path(__file__).with_name("clauses.json")
 OBLIGATION = "obligation"      # the free-text pseudo-template (add_obligation); not in clauses.json
@@ -62,6 +74,8 @@ REQUEST_KEYWORDS = ["demande", "sollicit", "octroi", "requete", "طلب", "من�
 # ---------------------------------------------------------------- rendering
 MISSING_MARK = {"fr": "[À COMPLÉTER : {field}]", "ar": "[يُستكمل: {field}]"}
 MISSING_REASON = {"fr": "non mentionné dans le brief", "ar": "غير مذكور في الملخص"}   # always in the document's language
+AREA_PARAMS = {"superficie"}                 # a bare number gets its unit
+AREA_UNIT = {"fr": "m²", "ar": "م²"}
 LOWERCASE_FIRST_PARAMS = {"objet_projet"}   # common-noun descriptions inserted mid-sentence; names are never touched
 UNVERIFIED_MARK = {"fr": "[À VÉRIFIER]", "ar": "[يُتحقق منه]"}
 SIGNATURE_TEMPLATE = {"demande_foncier": "lt_signature", "contrat_travail": "ct_signatures"}

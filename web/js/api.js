@@ -24,7 +24,7 @@ const numOf = (ref) => ref.match(/(\d+)\s*$/)[1];
 // Returns { refused: true } or
 // { refused: false, id, question_translated, summary, details: [{text, passage_id}], passages: {id: {ref, text}} }
 export function ask(lang, question) {
-  if (live) return request("/ask", postJSON({ lang, question }));
+  if (live) return request("/ask", postJSON({ lang, question, conversation_id: conversationId("ask") }));
   return Promise.resolve(mockAsk(lang, question));
 }
 
@@ -122,7 +122,7 @@ function mockCheck(lang, file) {
 // ---------- Draft ----------
 // Returns { articles: [{label, text, ref, passage_id}] }. Missing answers stay as [brackets].
 export function draft(lang, request_text, answers) {
-  if (live) return request("/draft", postJSON({ lang, request: request_text, answers }));
+  if (live) return request("/draft", postJSON({ lang, request: request_text, answers, conversation_id: conversationId("draft") }));
   return Promise.resolve(mockDraft(lang, answers));
 }
 
@@ -135,4 +135,46 @@ function mockDraft(lang, answers) {
       passage_id: numOf(a.ref),
     })),
   };
+}
+
+// ---------- Conversations (chat history kept by the backend: GET /history/{id}) ----------
+const CONV_KEY = (kind) => `sanad.conversation.${kind}`;
+function newId() {
+  const b = new Uint8Array(6);
+  crypto.getRandomValues(b);
+  return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+// The current conversation of a page ("ask" or "draft"), kept in the browser so a reload continues it.
+export function conversationId(kind) {
+  let id = localStorage.getItem(CONV_KEY(kind));
+  if (!/^[0-9a-f]{12}$/.test(id || "")) {
+    id = newId();
+    localStorage.setItem(CONV_KEY(kind), id);
+  }
+  return id;
+}
+export function newConversation(kind) {
+  const id = newId();
+  localStorage.setItem(CONV_KEY(kind), id);
+  return id;
+}
+// Returns { conversation_id, turns: [{ role: "user" | "assistant", kind, text, refused?, details?, draft_id? }] }
+export function history(id) {
+  if (live) return request(`/history/${encodeURIComponent(id)}`);
+  return Promise.resolve({ conversation_id: id, turns: [] });
+}
+export function historyList() {
+  if (live) return request("/history");
+  return Promise.resolve([]);
+}
+// A follow-up instruction on a finished draft. Returns the same shape as draft(), with the revised articles.
+export function reviseDraft(lang, draftId, instruction) {
+  if (live)
+    return request(`/draft/${encodeURIComponent(draftId)}/revise`, postJSON({ lang, instruction, conversation_id: conversationId("draft") }));
+  return Promise.reject(new Error("revisions need the live API"));
+}
+
+// Switch the page to one of the backend's conversations (the chat history list).
+export function useConversation(kind, id) {
+  if (/^[0-9a-f]{12}$/.test(id || "")) localStorage.setItem(`sanad.conversation.${kind}`, id);
 }

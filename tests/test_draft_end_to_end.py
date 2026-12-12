@@ -227,7 +227,7 @@ def test_draft_plan_has_its_own_cap(monkeypatch, rt):
 
     monkeypatch.setattr(tool_route, "write_structured", spy)
     r = solve(B01, rt)
-    assert caps == [("draft.plan", tool_route.C.DRAFT_PLAN_CAP_S)] and tool_route.C.DRAFT_PLAN_CAP_S == 40.0
+    assert caps == [("draft.plan", tool_route.NO_CAP_S)]       # no time limit: in effect no cap (not the shared 15 s)
     assert routes(r) == [("tool", "doc_type=demande_foncier")]
 
 
@@ -235,6 +235,7 @@ def test_late_fallback_without_time_answers_from_the_pool(monkeypatch, rt):
     """A2: a fallback after research with less than PROSE_FALLBACK_MIN_S left does not restart the prose route."""
     bad = {"title": "x", "sections": [{"title": "Demande", "clauses": [clause("invented_clause", [], ["S1"])]}]}
     seen = scripted(monkeypatch, plan=bad)
+    monkeypatch.setattr(tool_route.C, "DRAFT_TIME_BUDGET_S", 0.0)          # keep the 60 s given (no draft budget)
     r = solve(B01, rt, budget=Budget(60.0))                               # 60 s < 90 s: no time for prose
     rs = routes(r)
     assert rs[0] == ("tool", "doc_type=demande_foncier") and rs[1][0] == "sources_only"
